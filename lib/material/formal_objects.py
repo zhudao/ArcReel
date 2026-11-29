@@ -42,7 +42,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
-from sqlalchemy import exists, func, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from lib.config.repository import SystemSettingRepository
@@ -70,6 +70,24 @@ FORMAL_PREFIX = "arcreel-materials/"
 MATERIAL_STORAGE_TARGET_SETTING = "material_storage_target"
 NewContentTarget = Literal["local", "object_storage"]
 INGEST_HOLDER_PREFIX = "ingest:"
+TASK_HOLDER_PREFIX = "task:"
+TRIAL_RUN_HOLDER_PREFIX = "trial_run:"
+EXTERNAL_FETCH_HOLDER_PREFIXES: tuple[str, ...] = (
+    INGEST_HOLDER_PREFIX,
+    TASK_HOLDER_PREFIX,
+    TRIAL_RUN_HOLDER_PREFIX,
+)
+
+
+def is_external_fetch_holder(holder: str) -> bool:
+    """判断引用方键是否属于外部取图持有方（素材入库、生成任务或端点试跑）。"""
+    return holder.startswith(EXTERNAL_FETCH_HOLDER_PREFIXES)
+
+
+def is_external_fetch_holder_expr(column: Any) -> Any:
+    """SQLAlchemy 过滤表达式：命中 ``ingest:``、``task:`` 或 ``trial_run:`` 任一外部取图持有方。"""
+    return or_(*(column.startswith(prefix) for prefix in EXTERNAL_FETCH_HOLDER_PREFIXES))
+
 
 _RETRY_BASE = timedelta(minutes=5)
 _RETRY_CAP = timedelta(hours=6)
@@ -86,6 +104,13 @@ class RemoteSaveFailedError(BadGatewayError):
 class ObjectStorageRequiredError(ConflictError):
     def __init__(self) -> None:
         super().__init__("material_storage_object_storage_missing")
+
+
+class ObjectStorageRelocatingError(ConflictError):
+    """当前对象存储连接正在收敛回本地，期间禁止发起新的远端写入与引用登记。"""
+
+    def __init__(self) -> None:
+        super().__init__("object_storage_relocating")
 
 
 class ProjectRetiringError(ConflictError):
@@ -281,8 +306,11 @@ class ObjectContentStorage:
         正式对象，连接变更会被拒绝。
         """
         async with connection_change_lock(), object_key_lock(key), self.session_factory() as session:
-            if not self.connection.is_current(await ObjectStorageConnectionRepository(session).get()):
+            current = await ObjectStorageConnectionRepository(session).get()
+            if not self.connection.is_current(current):
                 raise RemoteSaveFailedError("connection_changed")
+            if current is not None and current.relocating:
+                raise ObjectStorageRelocatingError()
             row = await _object_row(session, self.connection.id, self.connection.bucket, key)
             needs_upload = row is None or row.state != "stored"
             if row is None:
@@ -486,7 +514,7 @@ async def _collect_unreferenced(
             if row is None:
                 continue
             key = row.object_key
-        async with object_key_lock(key), session_factory() as session:
+        async with connection_change_lock(), object_key_lock(key), session_factory() as session:
             row = await session.get(FormalObject, object_id)
             if row is None or row.state not in states or await _ref_count(session, object_id):
                 continue
@@ -514,6 +542,8 @@ async def _delete_orphan(
     now = now or utc_now()
     if not same_connection(row, current):
         await session.delete(row)
+        return False
+    if current is not None and current.relocating and current.relocate_delete_remote is False:
         return False
     row.delete_attempts += 1
     if client is None:
@@ -551,7 +581,7 @@ async def sweep_formal_objects(
         ]
     deleted = 0
     for object_id, key in candidates:
-        async with object_key_lock(key), session_factory() as session:
+        async with connection_change_lock(), object_key_lock(key), session_factory() as session:
             row = await session.get(FormalObject, object_id)
             if row is None or row.state != "orphaned":
                 continue
@@ -858,8 +888,11 @@ async def add_reference(
         row = await _object_row(session, locator.connection_id, locator.bucket, locator.key)
         if row is None or row.state not in {"stored", "orphaned"}:
             return False
-        if not same_connection(row, await ObjectStorageConnectionRepository(session).get()):
+        current = await ObjectStorageConnectionRepository(session).get()
+        if not same_connection(row, current):
             return False
+        if current is not None and current.relocating:
+            raise ObjectStorageRelocatingError()
         row.state = "stored"
         row.next_attempt_at = None
         await _ensure_ref(session, row.id, project_name, content_version_id)
@@ -951,11 +984,28 @@ async def retain_formal_objects(
     return deleted
 
 
+async def in_flight_upload_count(session: AsyncSession, connection_id: int) -> int:
+    """连接上尚未结算的上传或待结算提交占用数量。"""
+    pending_ref = exists().where(
+        FormalObjectRef.object_id == FormalObject.id,
+        FormalObjectRef.state == REF_PENDING,
+    )
+    stmt = (
+        select(func.count())
+        .select_from(FormalObject)
+        .where(
+            FormalObject.connection_id == connection_id,
+            (FormalObject.state == "uploading") | ((FormalObject.state != "deleted") & pending_ref),
+        )
+    )
+    return int((await session.execute(stmt)).scalar_one())
+
+
 async def holding_object_count(session: AsyncSession, connection_id: int) -> int:
-    """上传未确认，或尚未删除且有非入库引用的对象继续保护连接；调用方持有连接锁。"""
+    """上传未确认，或尚未删除且有非外部取图引用的对象继续保护连接；调用方持有连接锁。"""
     protected_ref = exists().where(
         FormalObjectRef.object_id == FormalObject.id,
-        (~FormalObjectRef.project_name.startswith(INGEST_HOLDER_PREFIX)) | (FormalObjectRef.state == REF_PENDING),
+        (~is_external_fetch_holder_expr(FormalObjectRef.project_name)) | (FormalObjectRef.state == REF_PENDING),
     )
     stmt = (
         select(func.count())
@@ -1009,6 +1059,8 @@ async def _open_formal_commit(
         return None
     if connection is None:
         raise ObjectStorageRequiredError()
+    if connection.relocating:
+        raise ObjectStorageRelocatingError()
     return ObjectContentStorage(
         project_name=project_name,
         connection=_ConnectionSnapshot.of(connection),
@@ -1069,14 +1121,18 @@ def formal_commit_on(
 
 
 __all__ = [
+    "EXTERNAL_FETCH_HOLDER_PREFIXES",
     "FORMAL_PREFIX",
     "INGEST_HOLDER_PREFIX",
     "MATERIAL_STORAGE_TARGET_SETTING",
     "REF_ACTIVE",
     "REF_PENDING",
     "REF_TRASHED",
+    "TASK_HOLDER_PREFIX",
+    "TRIAL_RUN_HOLDER_PREFIX",
     "NewContentTarget",
     "ObjectContentStorage",
+    "ObjectStorageRelocatingError",
     "ObjectStorageRequiredError",
     "ProjectRetiringError",
     "RemoteSaveFailedError",
@@ -1088,6 +1144,9 @@ __all__ = [
     "formal_object_key",
     "formal_object_sizes",
     "holding_object_count",
+    "in_flight_upload_count",
+    "is_external_fetch_holder",
+    "is_external_fetch_holder_expr",
     "iter_version_records",
     "new_content_target",
     "object_key_lock",
