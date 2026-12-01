@@ -21,12 +21,12 @@ from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from lib.agent.profile_manifest import ContentMode
 from lib.artifacts.artifact_activation import ArtifactCurrencyResolver, active_artifact_currency_resolver
 from lib.backends.http_status_errors import TextWaitTimeout
 from lib.backends.text_backends.base import TextOutputTruncatedError
+from lib.backends.text_backends.reasoning import UnsupportedReasoningEffortError
 from lib.catalog.errors import ModelNotInCatalogError
 from lib.config.resolver import (
     ConfigResolver,
@@ -35,6 +35,7 @@ from lib.config.resolver import (
 )
 from lib.db import async_session_factory
 from lib.db.base import DEFAULT_USER_ID
+from lib.db.engine import AsyncSessionFactory
 from lib.db.repositories.task_repo import TaskNotCancellableError
 from lib.episode.episode_ids import describe_episode_for_agent, episode_position, episode_resource_id
 from lib.episode.episode_ledger import is_derived_episode_name, normalize_source_text
@@ -300,7 +301,7 @@ class Services:
     workflow_planner: WorkflowPlanner
     capabilities: ConfigResolver
     queue: GenerationQueue = field(default_factory=get_generation_queue)
-    sessions: async_sessionmaker[AsyncSession] = field(default_factory=lambda: async_session_factory)
+    sessions: AsyncSessionFactory = field(default_factory=lambda: async_session_factory)
 
     @classmethod
     def defaults(cls, projects: ProjectManager) -> Services:
@@ -615,6 +616,10 @@ def no_available_provider_problem(exc: NoAvailableProviderError) -> ToolProblem:
     )
 
 
+def unsupported_reasoning_effort_problem(exc: UnsupportedReasoningEffortError) -> ToolProblem:
+    return ToolProblem(exc.code, str(exc), action=GenerationAction.CONFIGURE_DEFAULT_MODEL, params=dict(exc.params))
+
+
 def model_not_in_catalog_problem(exc: ModelNotInCatalogError) -> ToolProblem:
     """引用的内置模型已不在供应商清单中：沿用任务失败的稳定码与参数，出路是重新选择模型（去配置供应商）。"""
     return ToolProblem(
@@ -695,6 +700,8 @@ async def _run_text_generation(
         return ToolOutcome(problem=ToolProblem("generation_refused", str(exc)))
     except NoAvailableProviderError as exc:
         return ToolOutcome(problem=no_available_provider_problem(exc))
+    except UnsupportedReasoningEffortError as exc:
+        return ToolOutcome(problem=unsupported_reasoning_effort_problem(exc))
     except ModelNotInCatalogError as exc:
         return ToolOutcome(problem=model_not_in_catalog_problem(exc))
     except Exception as exc:
@@ -2736,6 +2743,8 @@ async def _execute_plan_episodes(
             outcome = ToolOutcome(problem=ToolProblem(exc.code, str(exc)))
         except NoAvailableProviderError as exc:
             outcome = ToolOutcome(problem=no_available_provider_problem(exc))
+        except UnsupportedReasoningEffortError as exc:
+            outcome = ToolOutcome(problem=unsupported_reasoning_effort_problem(exc))
         except ModelNotInCatalogError as exc:
             outcome = ToolOutcome(problem=model_not_in_catalog_problem(exc))
         except NoCutPointError as exc:
@@ -3033,6 +3042,8 @@ async def _draft_replan_window(
             outcome = ToolOutcome(problem=ToolProblem(exc.code, str(exc)))
         except NoAvailableProviderError as exc:
             outcome = ToolOutcome(problem=no_available_provider_problem(exc))
+        except UnsupportedReasoningEffortError as exc:
+            outcome = ToolOutcome(problem=unsupported_reasoning_effort_problem(exc))
         except ModelNotInCatalogError as exc:
             outcome = ToolOutcome(problem=model_not_in_catalog_problem(exc))
         except NoCutPointError as exc:

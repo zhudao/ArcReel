@@ -446,6 +446,9 @@ MESSAGES = {
         "Эндпоинт {endpoint} модели {model_id} не отправляет образец голоса, "
         "поэтому reference_audio_mode нельзя переопределить на direct"
     ),
+    "capability_override_reasoning_effort_unsupported": (
+        "Эндпоинт {endpoint} модели {model_id} не поддерживает один или несколько уровней reasoning_efforts"
+    ),
     "capability_override_audio_pair_incoherent": (
         "Если модель {model_id} поддерживает образец голоса, max_reference_audio_count должен быть больше 0; "
         "чтобы отключить образец голоса, переопределите reference_audio_mode на none"
@@ -907,4 +910,10 @@ MESSAGES = {
     "provider_input_image_rejected_at": "Проверка провайдера отклонила изображение {index} ({name}) ({error_code}). Вы можете загрузить это изображение в библиотеку материалов провайдера с его карточки материала и сгенерировать снова, когда оно станет доступно",
     "image_input_mode_url_unsupported": "Эта конечная точка не поддерживает передачу входных изображений по внешнему URL",
     "image_input_mode_invalid": "Недопустимый способ передачи изображений ({value}); допустимы только default или url",
+    "text_model_test_accepted": "Эта конечная точка приняла запрос",
+    "text_model_test_timeout": "Превышено время ожидания тестового запроса. Проверьте сеть, адрес конечной точки или задержку провайдера и повторите попытку",
+    "text_model_test_failed": "Текстовый запрос завершился ошибкой. Проверьте подключение к поставщику и выбранную модель, затем повторите попытку.",
+    "reasoning_effort_unsupported_with_allowed": "{target} ({endpoint}) не поддерживает уровень рассуждения {effort}. Выберите доступный уровень: {allowed}.",
+    "reasoning_effort_unsupported_none": "{target} ({endpoint}) не поддерживает явное задание уровня рассуждения {effort}. Выберите значение по умолчанию.",
+    "reasoning_effort_invalid": "Недопустимый уровень рассуждения «{value}». Выберите уровень из списка.",
 }

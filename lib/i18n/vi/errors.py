@@ -441,6 +441,9 @@ MESSAGES = {
         "Endpoint {endpoint} của mô hình {model_id} không gửi âm thanh tham chiếu; "
         "không thể ghi đè reference_audio_mode thành direct"
     ),
+    "capability_override_reasoning_effort_unsupported": (
+        "Endpoint {endpoint} của mô hình {model_id} không thể biểu đạt một hoặc nhiều mức reasoning_efforts"
+    ),
     "capability_override_audio_pair_incoherent": (
         "Mô hình {model_id} phải có max_reference_audio_count lớn hơn 0 khi hỗ trợ âm thanh tham chiếu; "
         "hãy ghi đè reference_audio_mode thành none để tắt tham chiếu giọng nói"
@@ -912,4 +915,10 @@ MESSAGES = {
     "provider_input_asset_rejected_at": "Nhà cung cấp từ chối ảnh {index} ({name}) được gửi dưới dạng tư liệu trong thư viện ({error_code}). Kiểm tra tư liệu trong bảng điều khiển của nhà cung cấp, hoặc gỡ liên kết và dùng ảnh khác",
     "image_input_mode_url_unsupported": "Điểm cuối hiện tại không hỗ trợ truyền ảnh đầu vào bằng URL ảnh bên ngoài",
     "image_input_mode_invalid": "Giá trị phương thức truyền ảnh không hợp lệ ({value}); chỉ hỗ trợ default hoặc url",
+    "text_model_test_accepted": "Điểm cuối này đã chấp nhận yêu cầu",
+    "text_model_test_timeout": "Yêu cầu thử nghiệm đã hết thời gian chờ. Hãy kiểm tra kết nối mạng, địa chỉ điểm cuối hoặc độ trễ máy chủ rồi thử lại",
+    "text_model_test_failed": "Yêu cầu văn bản thất bại. Hãy kiểm tra kết nối với nhà cung cấp và mô hình đã chọn rồi thử lại.",
+    "reasoning_effort_unsupported_with_allowed": "{target} ({endpoint}) không hỗ trợ mức suy luận {effort}. Hãy chọn một mức có sẵn: {allowed}.",
+    "reasoning_effort_unsupported_none": "{target} ({endpoint}) không hỗ trợ chỉ định mức suy luận {effort}. Hãy chọn Mặc định (không đặt).",
+    "reasoning_effort_invalid": "Mức suy luận “{value}” không hợp lệ. Hãy chọn một mức trong danh sách.",
 }

@@ -35,12 +35,14 @@ from lib.agent.agent_session_store import default_sdk_config_dir
 from lib.agent.profile_manifest import ContentMode
 from lib.backends.http_status_errors import TextWaitTimeout
 from lib.backends.text_backends.base import TextOutputTruncatedError
+from lib.backends.text_backends.reasoning import UnsupportedReasoningEffortError
 from lib.catalog.errors import ModelNotInCatalogError
 from lib.config.resolver import (
     ConfigResolver,
     NoAvailableProviderError,
     VideoBucketCapabilityError,
     caps_generation_mode,
+    normalize_project_text_reasoning_effort,
     video_bucket_for_generation_mode,
 )
 from lib.db import async_session_factory
@@ -71,7 +73,8 @@ from lib.infra.content_digest import file_identity, file_version
 from lib.infra.data_root_layout import DataRootLayout
 from lib.infra.json_io import domain_error_on_value_error
 from lib.infra.path_safety import safe_join
-from lib.material.formal_objects import formal_commit_on, release_holder
+from lib.material.formal_objects import formal_commit_on, reconcile_and_collect, release_holder
+from lib.material.project_media import remove_unversioned_media
 from lib.project import deleted_projects
 from lib.project.asset_fingerprints import compute_asset_fingerprints
 from lib.project.asset_types import asset_name_comparison_key
@@ -222,6 +225,29 @@ _PROJECT_BACKEND_FIELDS = (
     "default_text_backend",
 )
 
+_PROJECT_TEXT_REASONING_FIELDS = (
+    "text_reasoning_effort_simple",
+    "text_reasoning_effort_complex",
+)
+
+_PROJECT_TEXT_VALIDATION_FIELDS = frozenset(
+    {
+        "default_text_backend",
+        "text_backend_simple",
+        "text_backend_complex",
+        *_PROJECT_TEXT_REASONING_FIELDS,
+    }
+)
+
+
+async def _validate_project_text_reasoning(project: dict) -> None:
+    from lib.config.service import ConfigService
+    from server.routers._validators import validate_text_tier_reasoning_efforts
+
+    async with async_session_factory() as session:
+        settings = await ConfigService(session).get_all_settings()
+        await validate_text_tier_reasoning_efforts(session, settings=settings, project=project)
+
 
 def _reject_bool_speech_rate(value: object) -> object:
     """布尔不是语速：Pydantic 非严格模式会把 JSON ``true`` 折成 1.0、``false`` 折成 0.0。
@@ -292,6 +318,8 @@ class CreateProjectRequest(BaseModel):
     text_backend_simple: str | None = None
     text_backend_complex: str | None = None
     default_text_backend: str | None = None
+    text_reasoning_effort_simple: str | None = None
+    text_reasoning_effort_complex: str | None = None
     model_settings: dict[str, dict[str, str | None]] | None = None
     narration_delivery: NarrationDelivery = POST_PRODUCTION
     audio_backend: str | None = None
@@ -332,6 +360,8 @@ class UpdateProjectRequest(BaseModel):
     text_backend_simple: str | None = None
     text_backend_complex: str | None = None
     default_text_backend: str | None = None
+    text_reasoning_effort_simple: str | None = None
+    text_reasoning_effort_complex: str | None = None
     style_template_id: str | None = None
     clear_style_image: bool | None = None
     episodes: list[EpisodePatch] | None = None
@@ -622,6 +652,25 @@ async def create_project(
         except NarrationConfigError as exc:
             raise UnprocessableError(exc.code) from exc
 
+        normalized_reasoning: dict[str, str] = {}
+        for field_name in _PROJECT_TEXT_REASONING_FIELDS:
+            if field_name in req.model_fields_set:
+                try:
+                    normalized = normalize_project_text_reasoning_effort(getattr(req, field_name))
+                except ValueError as exc:
+                    raise UnprocessableError("reasoning_effort_invalid", value=getattr(req, field_name)) from exc
+                if normalized is not None:
+                    normalized_reasoning[field_name] = normalized
+
+        if req.model_fields_set & _PROJECT_TEXT_VALIDATION_FIELDS:
+            candidate_project: dict[str, object] = {
+                field: value
+                for field in ("default_text_backend", "text_backend_simple", "text_backend_complex")
+                if (value := getattr(req, field))
+            }
+            candidate_project.update(normalized_reasoning)
+            await _validate_project_text_reasoning(candidate_project)
+
         def _sync():
             manager = get_project_manager()
             title = (req.title or "").strip()
@@ -670,6 +719,7 @@ async def create_project(
             )
 
             extras = {field: value for field in _PROJECT_BACKEND_FIELDS if (value := getattr(req, field))}
+            extras.update(normalized_reasoning)
             if req.model_settings is not None:
                 extras["model_settings"] = req.model_settings
             extras["generation_mode"] = req.generation_mode
@@ -1104,11 +1154,19 @@ async def reset_agent_profile(name: str, _t: Translator):
 @router.patch("/projects/{name}")
 async def update_project(name: str, req: UpdateProjectRequest, _t: Translator):
     """更新项目元数据"""
+    from server.routers.files import invalidate_pending_style_upload, is_style_reference_path
+
     bridge = EventLoopBridge.capture()
     try:
 
         def _sync():
             manager = get_project_manager()
+            project_dir = manager.get_project_path(name)
+            style_mutated = (
+                ("style_template_id" in req.model_fields_set) or (req.style is not None) or bool(req.clear_style_image)
+            )
+            cleared_style_images: list[str] = []
+            removed_remote_style = False
 
             def _mutate(project: dict) -> None:
                 is_ad = project.get("content_mode") == "ad"
@@ -1124,6 +1182,20 @@ async def update_project(name: str, req: UpdateProjectRequest, _t: Translator):
                             project[field] = value
                         else:
                             project.pop(field, None)
+
+                for field in _PROJECT_TEXT_REASONING_FIELDS:
+                    if field in req.model_fields_set:
+                        try:
+                            normalized = normalize_project_text_reasoning_effort(getattr(req, field))
+                        except ValueError as exc:
+                            raise UnprocessableError("reasoning_effort_invalid", value=getattr(req, field)) from exc
+                        if normalized is None:
+                            project.pop(field, None)
+                        else:
+                            project[field] = normalized
+
+                if req.model_fields_set & _PROJECT_TEXT_VALIDATION_FIELDS:
+                    bridge.run(_validate_project_text_reasoning(project))
 
                 if "video_generate_audio" in req.model_fields_set:
                     if req.video_generate_audio is None:
@@ -1187,12 +1259,18 @@ async def update_project(name: str, req: UpdateProjectRequest, _t: Translator):
                                 status_code=400,
                                 detail=_t("unknown_style_template", template_id=req.style_template_id),
                             )
+                        old_style = project.get("style_image")
+                        if isinstance(old_style, str) and old_style:
+                            cleared_style_images.append(old_style)
                         project["style_template_id"] = req.style_template_id
                         project["style"] = resolve_template_prompt(req.style_template_id)
                         project.pop("style_image", None)
                         project.pop("style_description", None)
 
                 if req.clear_style_image:
+                    old_style = project.get("style_image")
+                    if isinstance(old_style, str) and old_style:
+                        cleared_style_images.append(old_style)
                     project.pop("style_image", None)
                     project.pop("style_description", None)
 
@@ -1229,11 +1307,28 @@ async def update_project(name: str, req: UpdateProjectRequest, _t: Translator):
 
                     project["episodes"] = new_episodes
 
-            with project_change_source("webui"):
-                project = manager.update_project_reconciling_episode_bindings(name, _mutate)
-                return {"success": True, "project": project}
+            def _cleanup_style(_project_file: Path) -> None:
+                nonlocal removed_remote_style
+                for old_rel in dict.fromkeys(cleared_style_images):
+                    if is_style_reference_path(old_rel):
+                        removed = remove_unversioned_media(project_dir, old_rel, remove_local_file=True)
+                        if removed is not None and removed.stored is not None:
+                            removed_remote_style = True
+                invalidate_pending_style_upload(project_dir)
 
-        return await run_sync_transaction(_sync)
+            with project_change_source("webui"):
+                project = manager.update_project_reconciling_episode_bindings(
+                    name, _mutate, on_commit=_cleanup_style if style_mutated else None
+                )
+                return {"success": True, "project": project}, removed_remote_style, project_dir
+
+        payload, removed_remote_style, project_dir = await run_sync_transaction(_sync)
+        if removed_remote_style:
+            try:
+                await reconcile_and_collect(name, project_dir)
+            except Exception:
+                logger.warning("清除风格参考图后回收正式对象失败 project=%s", name, exc_info=True)
+        return payload
     except FileNotFoundError as exc:
         raise NotFoundError("project_not_found", name=name) from exc
     except (HTTPException, ApiError, ModelNotInCatalogError):
@@ -1291,7 +1386,7 @@ async def _restore_deleted_project(layout: DataRootLayout, deleted_id: str) -> P
             async_session_factory, deleted_id, project_dir, sdk_config_dir=default_sdk_config_dir()
         )
     except BaseException:
-        await run_sync_transaction(project_dir.rename, layout.deleted_projects_dir / deleted_id)
+        await run_sync_transaction(deleted_projects.move_in, layout, project_dir, deleted_id)
         raise
     await run_sync_transaction(
         deleted_projects.migrate_restored,
@@ -2105,6 +2200,10 @@ async def set_project_source(
             except TextWaitTimeout as exc:
                 result["overview"] = None
                 result["overview_error"] = _t(exc.code)
+            except UnsupportedReasoningEffortError as ov_err:
+                logger.warning("上传后概览生成失败：推理强度不受支持 (%s)", ov_err)
+                result["overview"] = None
+                result["overview_error"] = _t(ov_err.code, **ov_err.params)
             except ModelNotInCatalogError as ov_err:
                 logger.warning("上传后概览生成失败：模型不在清单中 (%s)", ov_err)
                 result["overview"] = None
@@ -2160,6 +2259,7 @@ async def generate_overview(name: str, _t: Translator):
                     PydanticValidationError,
                     ModelNotInCatalogError,
                     NoAvailableProviderError,
+                    UnsupportedReasoningEffortError,
                 ),
             ),
         ):
@@ -2186,7 +2286,7 @@ async def generate_overview(name: str, _t: Translator):
     except json.JSONDecodeError as exc:
         logger.exception("生成概述失败：项目数据损坏 name=%s", name)
         raise HTTPException(status_code=500, detail=_t("internal_server_error")) from exc
-    except (HTTPException, ApiError, ModelNotInCatalogError):
+    except (HTTPException, ApiError, ModelNotInCatalogError, UnsupportedReasoningEffortError):
         raise
     except Exception as exc:
         logger.exception("请求处理失败")

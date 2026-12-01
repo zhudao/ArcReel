@@ -446,6 +446,9 @@ MESSAGES = {
         "Endpoint {endpoint} of model {model_id} does not send reference audio; "
         "reference_audio_mode cannot be overridden to direct"
     ),
+    "capability_override_reasoning_effort_unsupported": (
+        "Endpoint {endpoint} of model {model_id} cannot express one or more reasoning_efforts levels"
+    ),
     "capability_override_audio_pair_incoherent": (
         "Model {model_id} must have max_reference_audio_count greater than 0 when reference audio is supported; "
         "override reference_audio_mode to none to turn voice reference off"
@@ -910,4 +913,10 @@ MESSAGES = {
     "provider_input_asset_rejected_at": "The provider rejected image {index} ({name}), which was sent as an asset library asset ({error_code}). Check the asset in the provider console, or unlink it and use another image",
     "image_input_mode_url_unsupported": "This endpoint does not support passing input images via external image URLs",
     "image_input_mode_invalid": "Invalid image input mode ({value}); expected default or url",
+    "text_model_test_accepted": "This endpoint accepted the request",
+    "text_model_test_timeout": "The test request timed out. Check network connectivity, endpoint URL, or upstream latency and try again",
+    "text_model_test_failed": "The text request failed. Check the provider connection and selected model, then retry.",
+    "reasoning_effort_unsupported_with_allowed": "{target} ({endpoint}) does not support reasoning effort {effort}. Choose an available level: {allowed}.",
+    "reasoning_effort_unsupported_none": "{target} ({endpoint}) does not support explicit reasoning effort {effort}. Choose Default (unset).",
+    "reasoning_effort_invalid": "Invalid reasoning effort “{value}”. Choose a listed level.",
 }
