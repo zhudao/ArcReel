@@ -10,6 +10,7 @@ import ast
 import asyncio
 import functools
 import importlib
+import inspect
 import itertools
 import json
 import os
@@ -428,17 +429,23 @@ class FakeSDKClient:
         interrupt_frame: dict[str, Any] | None = None,
         control_responses: Mapping[str, _ControlResponse] | None = None,
         connect_error: Exception | None = None,
+        set_model_error: Exception | None = None,
+        context_usage: dict[str, Any] | Exception | Callable[[], dict[str, Any] | None] | None = None,
     ):
         self._initial_frames = list(frames) if frames else []
         self._interrupt_frame = interrupt_frame
         self._control_responses: dict[str, _ControlResponse] = dict(control_responses or {})
         self._connect_error = connect_error
+        self._set_model_error = set_model_error
+        self._context_usage = context_usage
         self._frames: asyncio.Queue[Any] = asyncio.Queue()
         self._query = _FakeQuery(self)
         self.method_tasks: dict[str, list[asyncio.Task]] = {}
         self.sent_queries: list = []
         self.sent_messages: list[dict[str, Any]] = []
         self.control_requests: list[dict[str, Any]] = []
+        self.set_model_calls: list[str | None] = []
+        self.context_usage_calls: int = 0
         self.interrupted = False
         self.disconnected = False
         self._stream_closed = False
@@ -474,6 +481,25 @@ class FakeSDKClient:
         self.interrupted = True
         if self._interrupt_frame is not None:
             await self._frames.put(self._interrupt_frame)
+
+    async def set_model(self, model: str | None = None) -> None:
+        self._record("set_model")
+        self.set_model_calls.append(model)
+        if self._set_model_error is not None:
+            raise self._set_model_error
+
+    async def get_context_usage(self) -> dict[str, Any] | None:
+        self._record("get_context_usage")
+        self.context_usage_calls += 1
+        source = self._context_usage
+        if isinstance(source, Exception):
+            raise source
+        if callable(source):
+            result = source()
+            if inspect.isawaitable(result):
+                return await result
+            return result
+        return source
 
     def push_frame(self, frame: ScriptedFrame) -> None:
         """测试辅助：运行中让 CLI 发出一条原始帧。"""
