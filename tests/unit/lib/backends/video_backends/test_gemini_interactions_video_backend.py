@@ -20,10 +20,13 @@ from arcreel_market_core.video_backend_contract import (
     VideoGenerationRequest,
     VideoGenerationResult,
 )
+from lib.backends.http_status_errors import AmbiguousGatewaySubmitError, AmbiguousSubmitError
 from lib.backends.video_backends.gemini_interactions import (
     GeminiInteractionsVideoBackend,
     VertexInteractionsVideoBackend,
 )
+from lib.generation.generation_result import GenerationAction, problem_from_task_failure
+from lib.generation.task_failure_encoding import encode_task_failure_message
 from tests.factories import image_bytes
 from tests.fakes import MP4_BYTES, bounded_poll_clock, captured_provider_job_ids, captured_vertex_credentials
 from tests.http_capture import capture_http, request_json
@@ -90,6 +93,51 @@ def _b64(content: bytes) -> str:
 
 
 class TestSubmit:
+    @pytest.mark.parametrize(
+        ("failure", "error"),
+        [
+            (httpx.ReadTimeout("read timed out"), AmbiguousSubmitError),
+            (httpx.Response(502, json={"error": {"message": "bad gateway"}}), AmbiguousGatewaySubmitError),
+            (httpx.Response(504, json={"error": {"message": "gateway timeout"}}), AmbiguousGatewaySubmitError),
+        ],
+        ids=["read-timeout", "502", "504"],
+    )
+    async def test_ambiguous_submission_sends_one_post(self, tmp_path, failure, error):
+        request = VideoGenerationRequest(prompt="p", output_path=tmp_path / "out.mp4")
+        with capture_http() as router, bounded_poll_clock():
+            create = router.post(AISTUDIO_INTERACTIONS).mock(
+                side_effect=[failure, httpx.Response(200, json=_completed())]
+            )
+            with pytest.raises(error) as ei:
+                await _aistudio().generate(request)
+        assert problem_from_task_failure(encode_task_failure_message(ei.value)).action == GenerationAction.NONE
+        assert create.call_count == 1
+
+    @pytest.mark.parametrize(
+        "failure",
+        [httpx.ConnectError("refused"), httpx.Response(429, json={"error": {"message": "quota"}})],
+        ids=["connect-error", "429"],
+    )
+    async def test_unaccepted_submission_retries(self, tmp_path, failure):
+        request = VideoGenerationRequest(prompt="p", output_path=tmp_path / "out.mp4")
+        with capture_http() as router, bounded_poll_clock():
+            create = router.post(AISTUDIO_INTERACTIONS).mock(
+                side_effect=[failure, httpx.Response(200, json=_completed())]
+            )
+            await _aistudio().generate(request)
+        assert create.call_count == 2
+        assert request.output_path.read_bytes() == MP4_BYTES
+
+    async def test_persistent_rate_limit_exhausts_only_shared_submit_budget(self, tmp_path: Path):
+        from google.genai._gaos.lib.compat_errors import RateLimitError
+
+        request = VideoGenerationRequest(prompt="p", output_path=tmp_path / "out.mp4")
+        with capture_http() as router, bounded_poll_clock():
+            create = router.post(AISTUDIO_INTERACTIONS).respond(429, json={"error": {"message": "quota"}})
+            with pytest.raises(RateLimitError):
+                await _aistudio().generate(request)
+        assert create.call_count == 3
+
     @pytest.mark.parametrize("model", [MODEL, "gemini-omni-1.2-flash"])
     @pytest.mark.parametrize(
         ("inputs", "task", "images"),
@@ -247,7 +295,11 @@ class TestResume:
         with capture_http() as router, bounded_poll_clock():
             create = router.post(AISTUDIO_INTERACTIONS).respond(500)
             router.get(f"{AISTUDIO_INTERACTIONS}/int-9").mock(
-                side_effect=[httpx.Response(200, json=_running("int-9")), httpx.Response(200, json=_completed("int-9"))]
+                side_effect=[
+                    httpx.ReadTimeout("read timed out"),
+                    httpx.Response(200, json=_running("int-9")),
+                    httpx.Response(200, json=_completed("int-9")),
+                ]
             )
             result = await _aistudio().resume_video("int-9", request)
 
