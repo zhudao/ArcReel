@@ -760,13 +760,11 @@ class TestTestProviderConnection:
         return repo
 
     def test_every_registered_preset_provider_has_connectivity_probe(self):
-        """注册表中的每个预置供应商（含 Agnes）都必须登记连通性探针。"""
-        from lib.backends.connectivity import BUILTIN_CONNECTIVITY_PROBES
+        from lib.backends.connectivity import BUILTIN_CONNECTIVITY_PROBES, NO_READONLY_PROBE_PROVIDERS
         from lib.config.registry import PROVIDER_REGISTRY
 
-        missing = sorted(set(PROVIDER_REGISTRY) - set(BUILTIN_CONNECTIVITY_PROBES))
-        assert missing == []
-        assert "agnes" in BUILTIN_CONNECTIVITY_PROBES
+        assert set(PROVIDER_REGISTRY) == set(BUILTIN_CONNECTIVITY_PROBES) | NO_READONLY_PROBE_PROVIDERS
+        assert set(BUILTIN_CONNECTIVITY_PROBES).isdisjoint(NO_READONLY_PROBE_PROVIDERS)
 
     def test_returns_404_for_unknown_provider(self):
         app, _ = _make_session_app()
@@ -944,9 +942,11 @@ class TestTestProviderConnection:
 
     def test_gemini_vertex_missing_file_returns_invalid_config_without_host_path(self, tmp_path):
         missing = str(tmp_path / "secret-dir" / "missing.json")
-        cred = ProviderCredential(id=1, provider="gemini-vertex", name="Vertex", is_active=True)
+        cred = ProviderCredential(
+            id=1, provider="gemini-vertex", name="Vertex", credentials_path=missing, is_active=True
+        )
         svc = MagicMock(spec=ConfigService)
-        svc.get_provider_config = AsyncMock(return_value={"credentials_path": missing})
+        svc.get_provider_config = AsyncMock(return_value={})
         app, _ = _make_session_app()
         with (
             patch("server.routers.providers.CredentialRepository", return_value=self._cred_repo_for(active=cred)),
@@ -981,9 +981,11 @@ class TestTestProviderConnection:
             def refresh(self, request):
                 pass
 
-        cred = ProviderCredential(id=1, provider="gemini-vertex", name="Vertex", is_active=True)
+        cred = ProviderCredential(
+            id=1, provider="gemini-vertex", name="Vertex", credentials_path=str(cred_file), is_active=True
+        )
         svc = MagicMock(spec=ConfigService)
-        svc.get_provider_config = AsyncMock(return_value={"credentials_path": str(cred_file)})
+        svc.get_provider_config = AsyncMock(return_value={})
         app, _ = _make_session_app()
         with (
             patch("server.routers.providers.CredentialRepository", return_value=self._cred_repo_for(active=cred)),
@@ -1234,7 +1236,7 @@ class TestTestProviderConnection:
                 json={"items": [], "total": 0}
             )
             resp = client.post("/api/v1/providers/ark-agent-plan/test")
-        assert route.call_count == 1
+        assert only_request(route).headers["Authorization"] == "Bearer ark-fake"
         assert resp.status_code == 200
         assert resp.json()["success"] is True
         assert resp.json()["operation"] == "list_tasks"

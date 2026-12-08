@@ -15,7 +15,6 @@ import asyncio
 import contextlib
 import contextvars
 import hashlib
-import ipaddress
 import json
 import logging
 import secrets
@@ -31,7 +30,7 @@ from typing import Any, Literal
 
 import uvicorn
 from mcp import types
-from mcp.server import Server
+from mcp.server import Server, ServerRequestContext
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
@@ -71,11 +70,13 @@ from server.agent_toolset.toolset import (
 )
 from server.services.project.coalesce import RequestCoalescer, application_reads
 from server.services.project.workflow_planner import DEFAULT_WORKFLOW_CONFIG, WorkflowPlanner
+from server.session_mcp_stdio_bridge import is_loopback_client_host
 from server.tool_runtime import CallerContext, ProjectScope, Services, ToolOutcome, ToolProblem
 
 logger = logging.getLogger(__name__)
 
 SESSION_MCP_PATH = "/mcp"
+SESSION_MCP_RELAY_PREFIX = "/mcp/relay"
 SESSION_TOKEN_PREFIX = "arcreel-sess-"
 _MAX_REQUEST_BODY_BYTES = SourceLoader.DEFAULT_MAX_BYTES * 6 + 1024 * 1024
 _SESSION_ASYNC_TASK_NOTE = (
@@ -84,11 +85,10 @@ _SESSION_ASYNC_TASK_NOTE = (
     "期间也可随时调用 get_generation_batch 查询进度或 cancel_generation_batch 取消排队任务。"
 )
 _DELEGATE_TASK_DESCRIPTION = (
-    "派发单层托管子会话处理视觉评审或独立子任务（子会话禁止再调用 delegate_task）："
-    "role='review' 在服务端物理仅挂载只读工具子集（inspect_images、inspect_video_units 及只读查询），"
-    "拒写且拒付费生成，支持指定视觉接入/模型；role='general' 承接长源文梳理与多集准备并返回精简摘要。"
-    "mode='async'（默认）立即返回句柄并在完成后自动唤醒主会话；mode='wait' 同步等待短任务完成。"
+    "派发单层子任务。review 只读评审，general 处理独立任务。"
+    "async 返回句柄，完成后唤醒主会话；wait 等待摘要。接入与模型默认沿用主会话。"
 )
+
 
 SessionRole = Literal["main", "general", "review"]
 
@@ -105,6 +105,7 @@ class SessionMCPTokenGrant:
     role: SessionRole
     parent_session_id: str | None = None
     parent_tool_call_id: str | None = None
+    allowed_relay_servers: frozenset[str] = frozenset()
     created_at: float = 0.0
 
     @property
@@ -140,6 +141,7 @@ class SessionMCPTokenRegistry:
         role: SessionRole = "main",
         parent_session_id: str | None = None,
         parent_tool_call_id: str | None = None,
+        allowed_relay_servers: Iterable[str] = (),
     ) -> IssuedSessionToken:
         if not session_id.strip():
             raise ValueError("session_id must be non-empty")
@@ -158,6 +160,7 @@ class SessionMCPTokenRegistry:
             role=role,
             parent_session_id=parent_session_id,
             parent_tool_call_id=parent_tool_call_id,
+            allowed_relay_servers=frozenset(allowed_relay_servers),
             created_at=time.monotonic(),
         )
         with self._lock:
@@ -211,20 +214,6 @@ _CURRENT_SESSION_GRANT: contextvars.ContextVar[SessionMCPTokenGrant | None] = co
 )
 
 
-def is_loopback_client_host(host: str | None) -> bool:
-    if not host:
-        return False
-    cleaned = host.strip().lower()
-    if cleaned in {"localhost"}:
-        return True
-    if cleaned.startswith("[") and cleaned.endswith("]"):
-        cleaned = cleaned[1:-1]
-    try:
-        return ipaddress.ip_address(cleaned).is_loopback
-    except ValueError:
-        return False
-
-
 def is_loopback_host_header(host_header: str | None) -> bool:
     """Validate ``Host`` header against loopback hostnames/IPs to block DNS rebinding."""
     if not host_header:
@@ -266,8 +255,8 @@ def _declaration_to_mcp_tool(declaration: AgentToolDeclaration) -> types.Tool:
     return types.Tool(
         name=declaration.name,
         description=_session_tool_description(declaration),
-        inputSchema=declaration.input_schema,
-        outputSchema=(
+        input_schema=declaration.input_schema,
+        output_schema=(
             declaration.output_model.model_json_schema(mode="serialization")
             if isinstance(declaration, ToolDeclaration) and declaration.output_model
             else None
@@ -279,8 +268,8 @@ def _delegate_mcp_tool() -> types.Tool:
     return types.Tool(
         name=DELEGATE_TASK_TOOL_NAME,
         description=_DELEGATE_TASK_DESCRIPTION,
-        inputSchema=request_json_schema(DelegateTaskRequest),
-        outputSchema=None,
+        input_schema=request_json_schema(DelegateTaskRequest),
+        output_schema=None,
     )
 
 
@@ -288,8 +277,8 @@ def _problem_call_result(problem: ToolProblem) -> types.CallToolResult:
     structured = {"problem": problem.model_dump(mode="json")}
     return types.CallToolResult(
         content=[types.TextContent(type="text", text=json.dumps(structured, ensure_ascii=False))],
-        structuredContent=structured,
-        isError=True,
+        structured_content=structured,
+        is_error=True,
     )
 
 
@@ -299,26 +288,27 @@ def _outcome_call_result(declaration: AgentToolDeclaration, outcome: ToolOutcome
         content=[
             *(types.TextContent(type="text", text=text) for text in envelope.texts),
             *(
-                types.ImageContent(type="image", data=image.base64_data, mimeType=image.mime_type)
+                types.ImageContent(type="image", data=image.base64_data, mime_type=image.mime_type)
                 for image in envelope.images
             ),
         ],
-        structuredContent=envelope.structured,
-        isError=envelope.is_error,
+        structured_content=envelope.structured,
+        is_error=envelope.is_error,
     )
 
 
-ENGINE_TOOL_USE_ID_META_KEYS: tuple[str, ...] = ("claudecode/toolUseId",)
+ENGINE_TOOL_USE_ID_META_KEYS: tuple[str, ...] = (
+    "claudecode/toolUseId",
+    "arcreel/toolUseId",
+    "codex/toolUseId",
+    "openai/toolUseId",
+    "callId",
+)
 
 
-def _engine_tool_use_id(server: Server) -> str | None:
-    try:
-        meta = server.request_context.meta
-    except LookupError:
-        return None
-    extra = meta.model_extra if meta is not None else None
+def _engine_tool_use_id(meta: types.RequestParamsMeta | None) -> str | None:
     for key in ENGINE_TOOL_USE_ID_META_KEYS:
-        raw = (extra or {}).get(key)
+        raw = (meta or {}).get(key)
         if isinstance(raw, str) and raw.strip():
             return raw.strip()
     return None
@@ -335,8 +325,8 @@ def _delegate_outcome_result(outcome: ToolOutcome[Any]) -> types.CallToolResult:
             types.TextContent(type="text", text=summary),
             types.TextContent(type="text", text=json.dumps(structured, ensure_ascii=False)),
         ],
-        structuredContent=structured,
-        isError=False,
+        structured_content=structured,
+        is_error=False,
     )
 
 
@@ -378,26 +368,24 @@ def build_session_mcp_server(
         main_tools.append(_delegate_mcp_tool())
     review_tools = [_declaration_to_mcp_tool(d) for d in review_allowed.values()]
 
-    server = Server("arcreel", version="1.0.0")
-
-    @server.list_tools()
-    async def list_tools() -> list[types.Tool]:
+    async def list_tools(
+        _ctx: ServerRequestContext, _params: types.PaginatedRequestParams | None
+    ) -> types.ListToolsResult:
         grant = _CURRENT_SESSION_GRANT.get()
         if grant is None:
-            return []
+            return types.ListToolsResult(tools=[])
         if grant.role == "review":
-            return list(review_tools)
-        if grant.allow_delegate:
-            return list(main_tools)
-        return list(general_tools)
+            return types.ListToolsResult(tools=review_tools)
+        return types.ListToolsResult(tools=main_tools if grant.allow_delegate else general_tools)
 
-    @server.call_tool(validate_input=False)
-    async def call_tool(tool_name: str, arguments: dict[str, Any]) -> types.CallToolResult:
+    async def call_tool(ctx: ServerRequestContext, params: types.CallToolRequestParams) -> types.CallToolResult:
+        tool_name = params.name
+        arguments = params.arguments or {}
         grant = _CURRENT_SESSION_GRANT.get()
         if grant is None:
             return _problem_call_result(ToolProblem("unauthorized", "缺少有效的会话级 MCP 令牌"))
 
-        tool_call_id = _engine_tool_use_id(server) or f"call-{uuid.uuid4().hex[:16]}"
+        tool_call_id = _engine_tool_use_id(ctx.meta) or f"call-{uuid.uuid4().hex[:16]}"
         caller = CallerContext(
             user_id=grant.user_id,
             source="session_mcp",
@@ -466,7 +454,7 @@ def build_session_mcp_server(
             outcome = await invoke_declaration(declaration, arguments, scope, caller, services)
         return _outcome_call_result(declaration, outcome)
 
-    return server
+    return Server("arcreel", version="1.0.0", on_list_tools=list_tools, on_call_tool=call_tool)
 
 
 class _LoopbackAndBearerAuthMiddleware:
@@ -528,6 +516,31 @@ class _SessionMCPPrefixApp:
         await self._manager.handle_request(scope, receive, send)
 
 
+class _OAuthRelayPlaceholderApp:
+    """Phase-2 reserved loopback route for selective per-server HTTP OAuth reverse relay."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        grant = _CURRENT_SESSION_GRANT.get()
+        server_name = str(scope.get("path_params", {}).get("server_name") or "")
+        if grant is None or (grant.allowed_relay_servers and server_name not in grant.allowed_relay_servers):
+            await JSONResponse(
+                {
+                    "error": "relay_forbidden",
+                    "error_description": "Session token is not authorized for this MCP relay server",
+                },
+                status_code=403,
+            )(scope, receive, send)
+            return
+        await JSONResponse(
+            {
+                "error": "oauth_relay_not_enabled",
+                "error_description": "HTTP OAuth reverse relay gateway is reserved for Phase 2",
+                "server_name": server_name,
+            },
+            status_code=501,
+        )(scope, receive, send)
+
+
 class SessionMCPHost:
     """ASGI host for the session-scoped loopback Streamable HTTP MCP endpoint."""
 
@@ -569,8 +582,14 @@ class SessionMCPHost:
             security_settings=TransportSecuritySettings(enable_dns_rebinding_protection=False),
         )
         endpoint = _SessionMCPPrefixApp(manager)
+        relay_endpoint = _OAuthRelayPlaceholderApp()
         router_app = Starlette(
             routes=[
+                Route(
+                    f"{SESSION_MCP_RELAY_PREFIX}/{{server_name}}",
+                    endpoint=relay_endpoint,
+                    methods=["GET", "POST", "DELETE"],
+                ),
                 Route(SESSION_MCP_PATH, endpoint=endpoint, methods=["GET", "POST", "DELETE"]),
                 Mount(SESSION_MCP_PATH, app=endpoint),
             ]
@@ -696,6 +715,7 @@ __all__ = [
     "SESSION_ALLOWED_TOOL_IDS",
     "SESSION_DENIED_UNSCOPED_TOOL_IDS",
     "SESSION_MCP_PATH",
+    "SESSION_MCP_RELAY_PREFIX",
     "SESSION_TOKEN_PREFIX",
     "IssuedSessionToken",
     "SessionMCPHost",

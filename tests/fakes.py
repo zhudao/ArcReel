@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 
     from lib.artifacts.version_manager import PaidVersionCommit
     from lib.generation.media_generator import MediaGenerator
+    from tests.http_capture import HttpMockRoute, HttpMockRouter
 
 
 _NO_SDK_MESSAGES: tuple[dict[str, Any], ...] = ()
@@ -587,24 +588,22 @@ def captured_provider_job_ids(fail: Exception | None = None) -> Generator[list[d
         yield records
 
 
-@contextmanager
-def captured_ark_clients(module: str, client: Any = None) -> Generator[list[dict[str, Any]]]:
-    """create_ark_client 的记录器：收下建客户端的参数，回给定（或空）客户端替身。
-
-    Ark 系三个后端（文本 / 图像 / 视频）各自从自己的模块引用这个工厂，模块路径由调用方给出。
-    base_url 归一化、鉴权透传的断言落在记录的构造参数上，而不是替身的调用对象。
-    """
-    from unittest.mock import MagicMock
-
-    created: list[dict[str, Any]] = []
-    instance = MagicMock() if client is None else client
-
-    def _create(**kwargs: Any) -> Any:
-        created.append(kwargs)
-        return instance
-
-    with patch(f"{module}.create_ark_client", _create):
-        yield created
+def ark_video_routes(
+    router: HttpMockRouter, task_id: str, video_url: str, *, seed: int | None = None, tokens: int | None = None
+) -> HttpMockRoute:
+    """为内置方舟视频注册一次成功提交和轮询，返回提交路由供断言。"""
+    tasks = "https://ark.cn-beijing.volces.com/api/v3/contents/generations/tasks"
+    submit = router.post(tasks).respond(200, json={"id": task_id})
+    router.get(f"{tasks}/{task_id}").respond(
+        200,
+        json={
+            "status": "succeeded",
+            "content": {"video_url": video_url},
+            "seed": seed,
+            "usage": {"completion_tokens": tokens} if tokens is not None else None,
+        },
+    )
+    return submit
 
 
 @contextmanager
@@ -930,7 +929,7 @@ def bind_session_factory(monkeypatch: pytest.MonkeyPatch, factory: Any, *, engin
 def use_object_storage_sdk(monkeypatch, factory: Callable[..., Any]) -> None:
     """对象存储的网络边界：``create_sdk_client`` 改调 *factory*（收 ``ObjectStorageConfig``，返回 S3 SDK 客户端替身）。
 
-    boto3 / botocore 基于 urllib3，不经 httpx，respx 拦不到；所有对象存取都经这一处构造客户端。
+    boto3 / botocore 基于 urllib3，不经 httpx2，capture_http() 拦不到；所有对象存取都经这一处构造客户端。
     """
     monkeypatch.setattr("lib.object_storage.client.create_sdk_client", factory)
 

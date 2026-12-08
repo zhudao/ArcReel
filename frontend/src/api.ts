@@ -1,6 +1,7 @@
 import { stripScriptsPrefix } from "@/utils/task-target";
 
 import type {
+  BillingMode,
   CharacterDerivativeStatus,
   ItemLocationsResponse,
   ProjectData,
@@ -88,6 +89,17 @@ import type {
   MediaType,
   ProviderConfigDetail,
   ConnectivityCheckResult,
+  CliEngineStatus,
+  CliJobStatus,
+  CliStatusListResponse,
+  CreateMcpServerRequest,
+  DiscoveredMcpServer,
+  ImportMcpServersRequest,
+  ImportMcpServersResponse,
+  McpScope,
+  McpServerItem,
+  McpServerListResponse,
+  UpdateMcpServerRequest,
   ProviderModelTestResult,
   ProviderCredential,
   UsageAgentSessionDetail,
@@ -170,7 +182,11 @@ import type {
   PresentationResourceType,
 } from "@/types/presentation";
 import type { Asset, AssetType, AssetCreatePayload, AssetIdentity, AssetListPage, AssetUpdatePayload } from "@/types/asset";
-import type { AgentMemoryOverview, AgentMemoryScope } from "@/types/agent-memory";
+import type {
+  AgentMemoryOverview,
+  AgentMemoryScope,
+  AgentMemorySearchResponse,
+} from "@/types/agent-memory";
 import type {
   DeletedProjectListing,
   FileViewListing,
@@ -225,6 +241,8 @@ import type {
 } from "@/types/storyboard-batch";
 import type {
   AccountLimitsResponse,
+  AcpRegistryInstallResponse,
+  AcpRegistryResponse,
   AgentConnection,
   AgentConnectionTier,
   ConnectionLimitsEntry,
@@ -736,6 +754,25 @@ class API {
 
   static async clearAgentMemory(scope: AgentMemoryScope): Promise<{ cleared: boolean }> {
     return this.request(`${agentMemoryBase(scope)}/clear`, { method: "POST" });
+  }
+
+  static async searchAgentMemory(
+    scope: AgentMemoryScope,
+    query: string,
+    options: { limit?: number; rebuild?: boolean; signal?: AbortSignal } = {}
+  ): Promise<AgentMemorySearchResponse> {
+    const params = new URLSearchParams({ q: query });
+    if (options.limit !== undefined) params.set("limit", String(options.limit));
+    if (options.rebuild) params.set("rebuild", "true");
+    return this.request(`${agentMemoryBase(scope)}/search?${params.toString()}`, {
+      signal: options.signal,
+    });
+  }
+
+  static async rebuildAgentMemoryIndex(
+    scope: AgentMemoryScope
+  ): Promise<{ rebuilt: boolean; indexed_files: number }> {
+    return this.request(`${agentMemoryBase(scope)}/rebuild-index`, { method: "POST" });
   }
 
   static async deleteProject(name: string): Promise<SuccessResponse> {
@@ -2825,6 +2862,28 @@ class API {
     );
   }
 
+  static async branchAssistantSessionFromSummary(
+    projectName: string,
+    sessionId: string,
+    content = "",
+    anchorEntryUuid?: string,
+    images?: ImagePayload[],
+    clientKey?: string
+  ): Promise<AcceptedMessageResponse & { origin_session_id: string | null; branch_mode: "summary" }> {
+    return this.request(
+      `${this.assistantBase(projectName)}/sessions/${encodeURIComponent(sessionId)}/branch-from-summary`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          anchor_entry_uuid: anchorEntryUuid || undefined,
+          content,
+          images: images || [],
+          client_key: clientKey || undefined,
+        }),
+      }
+    );
+  }
+
   static async withdrawQueuedMessage(
     projectName: string,
     sessionId: string,
@@ -3382,7 +3441,14 @@ class API {
 
   static async createCredential(
     providerId: string,
-    data: { name: string; api_key?: string; base_url?: string; access_key?: string; secret_key?: string },
+    data: {
+      name: string;
+      api_key?: string;
+      base_url?: string;
+      access_key?: string;
+      secret_key?: string;
+      billing_mode?: "metered" | "subscription";
+    },
   ): Promise<ProviderCredential> {
     return this.request(`/providers/${encodeURIComponent(providerId)}/credentials`, {
       method: "POST",
@@ -3393,7 +3459,14 @@ class API {
   static async updateCredential(
     providerId: string,
     credId: number,
-    data: { name?: string; api_key?: string; base_url?: string; access_key?: string; secret_key?: string },
+    data: {
+      name?: string;
+      api_key?: string;
+      base_url?: string;
+      access_key?: string;
+      secret_key?: string;
+      billing_mode?: "metered" | "subscription";
+    },
   ): Promise<void> {
     return this.request(
       `/providers/${encodeURIComponent(providerId)}/credentials/${credId}`,
@@ -3415,10 +3488,12 @@ class API {
     );
   }
 
-  static async uploadVertexCredential(name: string, file: File): Promise<ProviderCredential> {
+  static async uploadVertexCredential(name: string, file: File, billingMode?: BillingMode): Promise<ProviderCredential> {
     const formData = new FormData();
     formData.append("file", file);
-    const url = `/providers/gemini-vertex/credentials/upload?name=${encodeURIComponent(name)}`;
+    const params = new URLSearchParams({ name });
+    if (billingMode) params.set("billing_mode", billingMode);
+    const url = `/providers/gemini-vertex/credentials/upload?${params}`;
     const response = await fetch(
       `${API_BASE}${url}`,
       withAuth(url, { method: "POST", body: formData }),
@@ -3434,6 +3509,20 @@ class API {
 
   static async listAgentProtocols(options: { signal?: AbortSignal } = {}): Promise<ProtocolsResponse> {
     return this.request("/agent/protocols", { signal: options.signal });
+  }
+
+  static async listAcpRegistry(options: { signal?: AbortSignal } = {}): Promise<AcpRegistryResponse> {
+    return this.request("/agent/acp/registry", { signal: options.signal });
+  }
+
+  static async installAcpRegistryEntry(
+    entryId: string,
+    payload: { confirmed: boolean; version?: string | null },
+  ): Promise<AcpRegistryInstallResponse> {
+    return this.request(`/agent/acp/registry/${encodeURIComponent(entryId)}/install`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
   }
 
   static async listAgentEngines(options: { signal?: AbortSignal } = {}): Promise<{ engines: EngineCapabilities[] }> {
@@ -3576,6 +3665,91 @@ class API {
     options: { signal?: AbortSignal } = {},
   ): Promise<ConnectionLimitsEntry> {
     return this.request(`/agent/connections/${id}/limits`, { signal: options.signal });
+  }
+
+  static async listAgentCliStatuses(options: { signal?: AbortSignal } = {}): Promise<CliStatusListResponse> {
+    return this.request("/agent/cli/status", { signal: options.signal });
+  }
+
+  static async setAgentCliPath(engineKind: string, cliPath: string | null): Promise<CliEngineStatus> {
+    return this.request(`/agent/cli/${encodeURIComponent(engineKind)}/path`, {
+      method: "PUT",
+      body: JSON.stringify({ cli_path: cliPath }),
+    });
+  }
+
+  static async installAgentCli(engineKind: string, version?: string | null): Promise<CliJobStatus> {
+    return this.request(`/agent/cli/${encodeURIComponent(engineKind)}/install`, {
+      method: "POST",
+      body: JSON.stringify(version ? { version } : {}),
+    });
+  }
+
+  static async updateAgentCli(engineKind: string, version?: string | null): Promise<CliJobStatus> {
+    return this.request(`/agent/cli/${encodeURIComponent(engineKind)}/update`, {
+      method: "POST",
+      body: JSON.stringify(version ? { version } : {}),
+    });
+  }
+
+  static async getAgentCliJob(jobId: string, options: { signal?: AbortSignal } = {}): Promise<CliJobStatus> {
+    return this.request(`/agent/cli/jobs/${encodeURIComponent(jobId)}`, { signal: options.signal });
+  }
+
+  static async listMcpServers(
+    params: {
+      scope?: McpScope;
+      scope_id?: string;
+      project_name?: string;
+      session_id?: string;
+      include_effective?: boolean;
+    } = {},
+    options: { signal?: AbortSignal } = {},
+  ): Promise<McpServerListResponse> {
+    const query = new URLSearchParams();
+    if (params.scope) query.set("scope", params.scope);
+    if (params.scope_id !== undefined) query.set("scope_id", params.scope_id);
+    if (params.project_name) query.set("project_name", params.project_name);
+    if (params.session_id) query.set("session_id", params.session_id);
+    if (params.include_effective !== undefined) query.set("include_effective", String(params.include_effective));
+    const qs = query.toString();
+    return this.request(`/mcp-servers${qs ? `?${qs}` : ""}`, { signal: options.signal });
+  }
+
+  static async createMcpServer(data: CreateMcpServerRequest): Promise<McpServerItem> {
+    return this.request("/mcp-servers", {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+  }
+
+  static async updateMcpServer(id: number, data: UpdateMcpServerRequest): Promise<McpServerItem> {
+    return this.request(`/mcp-servers/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(data),
+    });
+  }
+
+  static async deleteMcpServer(id: number): Promise<void> {
+    return this.request(`/mcp-servers/${id}`, { method: "DELETE" });
+  }
+
+  static async discoverLocalMcpServers(
+    params: { scope?: McpScope; scope_id?: string } = {},
+    options: { signal?: AbortSignal } = {},
+  ): Promise<{ discovered: DiscoveredMcpServer[] }> {
+    const query = new URLSearchParams();
+    if (params.scope) query.set("scope", params.scope);
+    if (params.scope_id) query.set("scope_id", params.scope_id);
+    const qs = query.toString();
+    return this.request(`/mcp-servers/discover${qs ? `?${qs}` : ""}`, { signal: options.signal });
+  }
+
+  static async importLocalMcpServers(data: ImportMcpServersRequest): Promise<ImportMcpServersResponse> {
+    return this.request("/mcp-servers/import", {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
   }
 
 

@@ -26,7 +26,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.datastructures import Headers
 from fastapi.middleware.cors import CORSMiddleware
@@ -65,6 +65,7 @@ from server.error_handlers import register_error_handlers
 from server.remote_mcp import mount_remote_mcp, remote_mcp_host
 from server.routers import (
     ad_script,
+    agent_cli,
     agent_config,
     agent_memory,
     api_keys,
@@ -90,6 +91,7 @@ from server.routers import (
     grids,
     market,
     market_submissions,
+    mcp_registry,
     object_storage,
     official_service,
     onboarding,
@@ -598,6 +600,10 @@ app.include_router(system.router, prefix="/api/v1", dependencies=[Depends(get_cu
 app.include_router(api_keys.router, prefix="/api/v1", dependencies=[Depends(get_current_user)], tags=["API Key 管理"])
 app.include_router(agent_config.router, prefix="/api/v1", dependencies=[Depends(get_current_user)], tags=["Agent 配置"])
 app.include_router(
+    agent_cli.router, prefix="/api/v1", dependencies=[Depends(get_current_user)], tags=["Agent CLI 生命周期"]
+)
+app.include_router(mcp_registry.router, prefix="/api/v1", dependencies=[Depends(get_current_user)], tags=["MCP 服务"])
+app.include_router(
     custom_providers.router, prefix="/api/v1", dependencies=[Depends(get_current_user)], tags=["自定义供应商"]
 )
 app.include_router(
@@ -697,7 +703,7 @@ async def start_session_mcp_loopback(fastapi_app: FastAPI) -> AsyncGenerator[Non
 
 def start_catalog_sync(
     session_factory: AsyncSessionFactory,
-    http_client: Callable[[], httpx.AsyncClient] = get_http_client,
+    http_client: Callable[[], httpx2.AsyncClient] = get_http_client,
 ) -> asyncio.Task[None] | None:
     """启动模型目录的官方同步；装入新数据后清 backend 实例缓存并重载 worker 容量。
 

@@ -2,25 +2,28 @@
 
 from __future__ import annotations
 
-import asyncio
 import sys
 
+import httpx2
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
-from httpx import ASGITransport, AsyncClient
+from httpx2 import ASGITransport, AsyncClient
 
+from lib.agent.cli_lifecycle import CliPathUnsafeError
+from lib.config.repository import SystemSettingRepository
 from lib.db import get_async_session
 from lib.db.repositories.agent_connection_repo import AgentConnectionRepository
 from lib.db.repositories.custom_provider_repo import CustomProviderRepository
 from server.agent_runtime.driver import DriverRegistry
 from server.agent_runtime.drivers.claude_code import ClaudeCodeDriver
 from server.agent_runtime.fake_driver import FakeEngineDriver
-from server.auth import CurrentUserInfo, get_current_user
+from server.auth import EMBEDDED_AGENT_SUB, CurrentUserInfo, get_current_user
 from server.error_handlers import register_error_handlers
 from server.routers import agent_config
 from tests.auth_deps import AUTH_DEPENDENCIES
 from tests.fakes import bind_session_factory
+from tests.unit.server.agent_runtime.cli_process_support import oauth_cli_process, set_effective_uid, stub_cli_spawn
 
 
 def _make_app(session_factory) -> FastAPI:
@@ -209,6 +212,59 @@ async def test_test_connection_rejects_unsupported_base_url(agent_config_client)
     )
     assert resp.status_code == 422
     assert "sk-x" not in resp.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("protocol", ["openai_chat", "openai_responses", "gemini"])
+async def test_non_anthropic_test_connection_rejects_metadata_destination(agent_config_client, protocol) -> None:
+    """非 Anthropic 协议的测试连接经出站守卫：落在云元数据地址的 base_url 在发出前 422。"""
+    resp = await agent_config_client.post(
+        "/api/v1/agent/test-connection",
+        json={"protocol": protocol, "api_key": "sk-meta", "base_url": "http://169.254.169.254/v1"},
+    )
+    assert resp.status_code == 422
+    assert "sk-meta" not in resp.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("base_url", ["https://relay.example.com:99999/v1", "https://relay.example.com:abc/v1"])
+async def test_non_anthropic_base_url_with_malformed_port_is_rejected(agent_config_client, base_url: str) -> None:
+    """非法端口在解析阶段就以 422 拒绝，不落成 500。"""
+    resp = await agent_config_client.post(
+        "/api/v1/agent/test-connection",
+        json={"protocol": "openai_chat", "api_key": "sk-port", "base_url": base_url},
+    )
+    assert resp.status_code == 422
+    assert "sk-port" not in resp.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("base_url", "expected"),
+    [
+        ("https://generativelanguage.googleapis.com", "https://generativelanguage.googleapis.com/v1beta/models"),
+        ("https://relay.example.com/gemini/v1beta", "https://relay.example.com/gemini/v1beta/models"),
+        ("https://relay.example.com/v1", "https://relay.example.com/v1/models"),
+    ],
+)
+async def test_gemini_probe_targets_the_versioned_models_endpoint(
+    agent_config_client, monkeypatch, base_url: str, expected: str
+) -> None:
+    """Gemini 探测与 SDK 对齐：根地址补 /v1beta，已带版本段的地址不重复追加。"""
+    seen: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(str(request.url))
+        return httpx2.Response(200, json={"models": []})
+
+    monkeypatch.setattr(
+        agent_config, "artifact_http_client", lambda **kw: httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    )
+    await agent_config_client.post(
+        "/api/v1/agent/test-connection",
+        json={"protocol": "gemini", "api_key": "sk-gem", "base_url": base_url},
+    )
+    assert seen == [expected]
 
 
 async def _seed_custom_provider(db_factory, *, base_url: str, api_key: str) -> int:
@@ -437,19 +493,18 @@ async def test_create_connection_rejects_relative_state_dir(agent_config_client)
 
 
 @pytest.mark.parametrize(("method", "endpoint", "field"), [("POST", "login", "json"), ("GET", "probe", "params")])
-async def test_oauth_rejects_relative_state_dir_before_spawning_cli(monkeypatch, method, endpoint, field):
+async def test_oauth_rejects_relative_state_dir_before_spawning_cli(
+    agent_config_app, agent_config_client, monkeypatch, method, endpoint, field
+):
     async def unexpected_spawn(*args, **kwargs):
         pytest.fail(f"Unexpected CLI invocation for {endpoint}")
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", unexpected_spawn)
+    stub_cli_spawn(monkeypatch, unexpected_spawn)
     registry = DriverRegistry({"claude_code": ClaudeCodeDriver(default_cli_path=sys.executable)})
-    app = FastAPI()
-    app.include_router(agent_config.router, prefix="/api/v1")
-    app.dependency_overrides[agent_config.get_driver_registry] = lambda: registry
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.request(
-            method, f"/api/v1/agent/oauth/{endpoint}", **{field: {"state_dir": "profiles/demo"}}
-        )
+    agent_config_app.dependency_overrides[agent_config.get_driver_registry] = lambda: registry
+    response = await agent_config_client.request(
+        method, f"/api/v1/agent/oauth/{endpoint}", **{field: {"state_dir": "profiles/demo"}}
+    )
     assert response.status_code == 422
 
 
@@ -835,7 +890,10 @@ async def test_protocols_engines_and_subscription_connection_endpoints(agent_con
 
 
 @pytest.mark.parametrize(("protocol", "engine_kind"), [("openai_chat", "claude_code"), ("openai_responses", None)])
-async def test_create_rejects_unrunnable_engine(agent_config_client, protocol, engine_kind):
+async def test_create_rejects_unrunnable_engine(agent_config_client, agent_config_app, protocol, engine_kind):
+    agent_config_app.dependency_overrides[agent_config.get_driver_registry] = lambda: DriverRegistry(
+        {"claude_code": ClaudeCodeDriver()}
+    )
     url = "/api/v1/agent/connections"
     response = await agent_config_client.post(
         url,
@@ -852,8 +910,11 @@ async def test_create_rejects_unrunnable_engine(agent_config_client, protocol, e
 
 @pytest.mark.parametrize(("protocol", "engine_kind"), [("openai_chat", "claude_code"), ("openai_responses", "codex")])
 async def test_existing_unrunnable_connection_rejected_on_edit_and_activate(
-    agent_config_client, db_factory, protocol, engine_kind
+    agent_config_client, agent_config_app, db_factory, protocol, engine_kind
 ):
+    agent_config_app.dependency_overrides[agent_config.get_driver_registry] = lambda: DriverRegistry(
+        {"claude_code": ClaudeCodeDriver()}
+    )
     url = "/api/v1/agent/connections"
     active = (await agent_config_client.post(url, json={"preset_id": "deepseek", "api_key": "sk"})).json()
     async with db_factory() as db:
@@ -936,3 +997,111 @@ async def test_registered_supported_override_can_be_reset_to_protocol_default(ag
     assert reset.status_code == 200
     assert reset.json()["engine_kind"] == "codex"
     assert reset.json()["engine_override"] is False
+
+
+async def test_oauth_uses_instance_cli_path_without_request_override(
+    agent_config_client, agent_config_app, db_factory, monkeypatch, tmp_path
+):
+    async with db_factory() as session:
+        await SystemSettingRepository(session).set("agent_cli_path_claude_code", sys.executable)
+        await session.commit()
+    monkeypatch.setenv("PATH", str(tmp_path))
+    absent = str(tmp_path / "missing-cli")
+    registry = DriverRegistry({"claude_code": ClaudeCodeDriver(default_cli_path=absent)})
+    agent_config_app.dependency_overrides[agent_config.get_driver_registry] = lambda: registry
+
+    async def spawn(cli, *args, **kwargs):
+        assert cli == sys.executable
+        return oauth_cli_process(args)
+
+    stub_cli_spawn(monkeypatch, spawn)
+    url = "/api/v1/agent/oauth"
+    probe = await agent_config_client.get(f"{url}/probe")
+    assert probe.status_code == 200
+    assert probe.json()["cli_path"] == sys.executable
+    login = await agent_config_client.post(f"{url}/login", json={})
+    assert login.status_code == 200
+    assert login.json()["status"] == "completed"
+    override = await agent_config_client.get(f"{url}/probe", params={"cli_path": absent})
+    assert override.status_code == 200
+    assert not override.json()["cli_installed"]
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("POST", "/connections", {"engine_kind": "claude_code", "auth_mode": "subscription", "cli_path": "/bin/sh"}),
+        ("PATCH", "/connections/1", {"cli_path": "/bin/sh"}),
+        ("PUT", "/connections/1/tiers/default/binding", {"model": "m"}),
+        ("DELETE", "/connections/1/tiers/default/binding", None),
+        ("DELETE", "/connections/1", None),
+        ("POST", "/connections/1/activate", None),
+        ("GET", "/oauth/probe?cli_path=/bin/sh", None),
+        ("POST", "/oauth/login", {"cli_path": "/bin/sh"}),
+        ("POST", "/oauth/login/x/callback", {"code": "c"}),
+        ("PUT", "/session-defaults", {}),
+        ("POST", "/test-connection", {"preset_id": "anthropic", "api_key": "k"}),
+        ("POST", "/connections/1/test", None),
+        ("GET", "/limits", None),
+        ("GET", "/connections/1/limits", None),
+    ],
+)
+async def test_embedded_agent_cannot_manage_agent_access(
+    agent_config_app, agent_config_client, monkeypatch, method, path, body
+) -> None:
+    async def unexpected_spawn(*args, **kwargs):
+        pytest.fail(f"Unexpected CLI invocation for {method} {path}")
+
+    stub_cli_spawn(monkeypatch, unexpected_spawn)
+    url = f"/api/v1/agent{path}"
+    agent_config_app.dependency_overrides[get_current_user] = lambda: CurrentUserInfo(
+        id="default", sub=EMBEDDED_AGENT_SUB, role="admin"
+    )
+    assert (await agent_config_client.get("/api/v1/agent/connections")).status_code == 200
+    response = await agent_config_client.request(method, url, json=body)
+    assert response.status_code == 403
+    assert (await agent_config_client.get("/api/v1/agent/connections")).json()["connections"] == []
+
+    async def creator_spawn(program, *args, **kwargs):
+        return oauth_cli_process(args)
+
+    stub_cli_spawn(monkeypatch, creator_spawn)
+    agent_config_app.dependency_overrides[get_current_user] = lambda: CurrentUserInfo(
+        id="default", sub="testuser", role="admin"
+    )
+    transport = ASGITransport(app=agent_config_app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test") as creator_client:
+        assert (await creator_client.request(method, url, json=body)).status_code != 403
+
+
+async def test_unsafe_fallback_cli_path_during_probe_is_422_not_500(agent_config_app, agent_config_client):
+    """探测时回落到的 CLI 落在不安全目录：/oauth/probe、/oauth/login 与创建连接都返回 422。"""
+
+    class UnsafeProbeDriver(FakeEngineDriver):
+        async def probe_auth(self, *args, **kwargs):
+            raise CliPathUnsafeError("Refusing executable inside project directory")
+
+        async def start_oauth_login(self, *args, **kwargs):
+            raise CliPathUnsafeError("Refusing executable inside project directory")
+
+    registry = DriverRegistry({"claude_code": UnsafeProbeDriver(engine_kind="claude_code")})
+    agent_config_app.dependency_overrides[agent_config.get_driver_registry] = lambda: registry
+
+    probe = await agent_config_client.get("/api/v1/agent/oauth/probe")
+    login = await agent_config_client.post("/api/v1/agent/oauth/login", json={})
+    created = await agent_config_client.post(
+        "/api/v1/agent/connections", json={"auth_mode": "subscription", "engine_kind": "claude_code"}
+    )
+    assert probe.status_code == login.status_code == created.status_code == 422
+
+
+async def test_session_defaults_show_available_claude_permission_modes(agent_config_client, monkeypatch):
+    set_effective_uid(monkeypatch, 0)
+    path = "/api/v1/agent/session-defaults"
+    initial = await agent_config_client.get(path)
+    updated = await agent_config_client.put(path, json={"permission_mode": "full-access"})
+    for response in (initial, updated):
+        assert response.status_code == 200
+        body = response.json()
+        assert body["permission_mode"] == "auto-accept-edits"
+        assert body["capabilities"]["supported_permission_modes"] == ["approval-required", "auto-accept-edits"]

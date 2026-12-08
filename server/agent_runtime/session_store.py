@@ -39,7 +39,7 @@ def _parse_context_usage(raw: object) -> ContextUsageSnapshot | None:
         return None
     try:
         return ContextUsageSnapshot.model_validate_json(raw)
-    except (ValidationError, ValueError):
+    except ValidationError, ValueError:
         logger.warning("忽略无法解析的会话 context_usage_json 快照", exc_info=True)
         return None
 
@@ -152,6 +152,7 @@ class SessionMetaStore:
         engine_thread_id: str | None = None,
         account_ref: str | None = None,
         engine_kind: str | None = None,
+        permission_mode: PermissionMode | None = None,
     ) -> bool:
         async with self._session_factory() as session:
             repo = SessionRepository(session)
@@ -160,6 +161,7 @@ class SessionMetaStore:
                 engine_thread_id=engine_thread_id,
                 account_ref=account_ref,
                 engine_kind=engine_kind,
+                permission_mode=permission_mode,
             )
 
     async def update_config(

@@ -22,9 +22,8 @@ from lib.agent.credential_tiers import AgentPricing, agent_pricing, build_anthro
 from lib.agent.permissions import (
     DEFAULT_PERMISSION_MODE,
     PermissionMode,
-    resolve_effective_permission_mode,
 )
-from lib.agent.session_config import AgentSessionConfig, MissingAgentConnectionError
+from lib.agent.session_config import AgentSessionConfig, CrossEngineSwitchUnsupportedError, MissingAgentConnectionError
 from lib.backends.providers import PROVIDER_ANTHROPIC, CallStatus
 from lib.billing.ledger import Ledger
 from lib.billing.metering import Usage, token_usage
@@ -32,9 +31,11 @@ from lib.config.env_keys import ANTHROPIC_ENV_KEYS, OTHER_PROVIDER_ENV_KEYS, PRO
 from lib.config.repository import SystemSettingRepository
 from lib.db import async_session_factory
 from lib.db.base import DEFAULT_USER_ID
+from lib.db.engine import AsyncSessionFactory
 from lib.db.models.agent_connection import AgentConnection
 from lib.db.models.config import SystemSetting
 from lib.db.repositories.agent_connection_repo import AgentConnectionRepository
+from lib.db.repositories.mcp_server_repo import McpServerRepository
 from lib.db.repositories.usage_repo import AgentModelCall
 from lib.db.repositories.wakeup_delivery_repo import WakeupDeliveryRecord
 from lib.i18n import DEFAULT_LOCALE
@@ -42,6 +43,8 @@ from lib.i18n.display_names import agent_provider_id
 from lib.infra.async_thread import run_sync_transaction
 from lib.infra.data_root_layout import DataRootLayout
 from lib.infra.logging_utils import redact_diagnostic_text
+from lib.mcp_registry.models import ResolvedMcpServer
+from server.agent_runtime.cli_manager import get_explicit_cli_paths_from_settings
 from server.agent_runtime.context_usage import (
     ContextUsageTracker,
     snapshot_from_sdk_context_usage,
@@ -56,6 +59,7 @@ from server.agent_runtime.driver import (
     AgentEngineDriver,
     ApprovalRequest,
     ApprovalResolution,
+    CapabilityUnsupportedError,
     DriverRegistry,
     EngineAccountMismatchError,
     EngineConnectionError,
@@ -64,7 +68,10 @@ from server.agent_runtime.driver import (
     EngineSessionSpec,
     InputReceipt,
 )
+from server.agent_runtime.drivers.acp import AcpEngineDriver
 from server.agent_runtime.drivers.claude_code import ClaudeCodeDriver, copy_claude_thread_for_switch
+from server.agent_runtime.drivers.codex import CodexDriver
+from server.agent_runtime.drivers.pi import PiDriver
 from server.agent_runtime.entry_pipeline import SessionEntryPipeline
 from server.agent_runtime.event_log import (
     REPLAYED_USER_ECHO_ENTRY_UUID_KEY,
@@ -259,6 +266,9 @@ def _make_session_channel() -> SseChannel:
 def _default_driver_registry() -> DriverRegistry:
     registry = DriverRegistry()
     registry.register(ClaudeCodeDriver())
+    registry.register(CodexDriver())
+    registry.register(PiDriver())
+    registry.register(AcpEngineDriver())
     return registry
 
 
@@ -269,9 +279,30 @@ def _build_append_system_prompt(*, project_name: str, project_cwd: Path, data_ro
         f"Current ArcReel project: `{project_name}` (workspace directory: `{project_cwd}`).",
         f"Project memory directory: `{mem_dir}`.",
         f"Preferred user response locale: `{locale}`.",
-        "Use the bound `arcreel` MCP tools to inspect and update project assets, scripts, storyboards, timelines, and generation tasks.",
+        "Use the bound `arcreel` MCP tools to inspect and update project assets, scripts, storyboards, timelines, generation tasks, and dual-scope LLM Wiki memory (`list/search/read/write/delete_project_memory` and `list/search/read/write/delete_user_memory`).",
     ]
     return "\n".join(parts)
+
+
+async def _load_session_mcp_servers(
+    session_factory: AsyncSessionFactory,
+    *,
+    data_root: Path,
+    project_name: str,
+    session_id: str | None,
+    user_id: str,
+) -> tuple[ResolvedMcpServer, ...]:
+    """解析会话启动时要注入的已启用 MCP 服务（实例 → 项目 → 会话三层合并，密钥已解密）。"""
+    async with session_factory() as db:
+        repo = McpServerRepository(db, data_root=data_root)
+        resolved = await repo.resolve_effective(
+            project_name=project_name,
+            session_id=session_id,
+            user_id=user_id,
+            include_disabled=False,
+            decrypt_secrets=True,
+        )
+        return tuple(resolved)
 
 
 def _build_process_env_overrides(
@@ -678,13 +709,16 @@ class SessionManager:
         self,
         driver: AgentEngineDriver,
         connection: AgentConnection | None,
+        instance_cli_path: str | None,
     ) -> str | None:
         if connection is None:
             return None
         if connection.auth_mode != "subscription":
             return connection.account_ref
         try:
-            probe = await driver.probe_auth(cli_path=connection.cli_path, state_dir=connection.state_dir)
+            probe = await driver.probe_auth(
+                cli_path=connection.cli_path or instance_cli_path, state_dir=connection.state_dir
+            )
             if probe.logged_in and probe.account_ref:
                 return probe.account_ref
         except Exception:
@@ -741,6 +775,7 @@ class SessionManager:
             verified_account_ref=None,
             mcp_url=None,
             mcp_bearer_token=None,
+            mcp_servers=(),
             on_question=None,
             on_approval=None,
         )
@@ -774,14 +809,10 @@ class SessionManager:
         existing_allowed_rules: set[str] | None = None,
     ) -> ManagedSession:
         driver = self.drivers.require(engine_kind)
-        effective_permission = resolve_effective_permission_mode(
-            permission_mode,
-            engine_kind=driver.engine_kind,
-            supported_modes=driver.capabilities.supported_permission_modes,
-            enforces_approval_required=driver.capabilities.enforces_approval_required,
-        )
+        effective_permission = driver.capabilities.resolve_permission_mode(permission_mode)
         is_subscription = connection is not None and connection.auth_mode == "subscription"
-        live_account_ref = await self._resolve_live_account_ref(driver, connection)
+        explicit_cli_path = get_explicit_cli_paths_from_settings(settings).get(driver.engine_kind)
+        live_account_ref = await self._resolve_live_account_ref(driver, connection, explicit_cli_path)
         if live_account_ref is not None or not is_subscription:
             self._verify_account_identity(expected_account_ref, live_account_ref)
 
@@ -869,7 +900,7 @@ class SessionManager:
             )
             try:
                 return await fut
-            except (Exception, asyncio.CancelledError):
+            except Exception, asyncio.CancelledError:
                 if fut.cancelled() or not fut.done() or fut.exception() is not None:
                     managed.channel.broadcast(
                         {
@@ -885,6 +916,14 @@ class SessionManager:
 
         handle = None
         try:
+            effective_mcp_servers = await _load_session_mcp_servers(
+                self._db_session_factory(),
+                data_root=self.data_root,
+                project_name=project_name,
+                session_id=session_id,
+                user_id=DEFAULT_USER_ID,
+            )
+
             spec = EngineSessionSpec(
                 session_id=session_id,
                 project_name=project_name,
@@ -899,6 +938,8 @@ class SessionManager:
                 locale=locale,
                 mcp_url=mcp_url,
                 mcp_bearer_token=mcp_token,
+                mcp_servers=effective_mcp_servers,
+                explicit_cli_path=explicit_cli_path,
                 resume_thread_id=resume_thread_id,
                 fork_from_thread_id=fork_from_thread_id,
                 fork_anchor_uuid=fork_anchor_uuid,
@@ -973,7 +1014,9 @@ class SessionManager:
             if handle is not None:
                 with contextlib.suppress(Exception):
                     await handle.close()
-            if isinstance(exc, EngineAccountMismatchError) or not isinstance(exc, Exception):
+            if isinstance(exc, (EngineAccountMismatchError, CapabilityUnsupportedError)) or not isinstance(
+                exc, Exception
+            ):
                 raise
             raise _make_agent_startup_error(
                 exc,
@@ -1273,6 +1316,9 @@ class SessionManager:
         model: str | None = None,
         reasoning_effort: ReasoningEffort | None = None,
         permission_mode: PermissionMode = DEFAULT_PERMISSION_MODE,
+        fork_parent_session_id: str | None = None,
+        fork_anchor_uuid: str | None = None,
+        title: str | None = None,
     ) -> str:
         """Create a brand-new ArcReel-owned session, open its engine handle, and send the first turn."""
         await self._evict_if_at_capacity()
@@ -1282,7 +1328,7 @@ class SessionManager:
         entry = user_entry or build_user_entry(
             [{"type": "text", "text": content}] if isinstance(content, str) else content
         )
-        title = _extract_title_from_content(content)
+        resolved_title = title or _extract_title_from_content(content)
 
         managed = await self._open_handle_for_session(
             session_id=session_id,
@@ -1299,7 +1345,9 @@ class SessionManager:
             await self.meta_store.create(
                 project_name,
                 session_id,
-                title=title,
+                title=resolved_title,
+                fork_parent_session_id=fork_parent_session_id,
+                fork_anchor_uuid=fork_anchor_uuid,
                 engine_kind=managed.engine_kind,
                 connection_id=managed.connection_id,
                 engine_thread_id=managed.handle.engine_thread_id,
@@ -1326,7 +1374,7 @@ class SessionManager:
                 await managed.handle.send_message(content, message_uuid=cli_uuid)
             except EngineInputNotSentError:
                 raise
-            except (Exception, asyncio.CancelledError):
+            except Exception, asyncio.CancelledError:
                 self._install_resident(managed)
                 raise
         except BaseException:
@@ -1364,16 +1412,19 @@ class SessionManager:
         await self._evict_if_at_capacity(excluding=session_id)
         connection, settings = await self._load_connection_and_settings(meta.connection_id)
         engine_kind = connection.engine_kind if connection is not None else meta.engine_kind
+        driver = self.drivers.require(engine_kind)
         resume_thread_id = meta.engine_thread_id if resumable and not fork_from_thread_id else None
 
-        if (
-            resumable
-            and not fork_from_thread_id
-            and not resume_thread_id
-            and await self.event_log_store.has_entries(session_id)
-        ):
-            exc = EngineConnectionError("Cannot restore recorded history without a native thread binding")
-            raise _make_agent_startup_error(exc, project_name=meta.project_name, session_id=session_id) from exc
+        bound_engine = meta.engine_kind
+        if (resume_thread_id or fork_from_thread_id) and bound_engine not in (None, "legacy_sdk", engine_kind):
+            raise CrossEngineSwitchUnsupportedError(current_engine=bound_engine, target_engine=engine_kind)
+
+        if resumable and not fork_from_thread_id and await self.event_log_store.has_entries(session_id):
+            if not driver.capabilities.supports_cold_resume:
+                raise CapabilityUnsupportedError("cold_resume", engine_kind=driver.engine_kind)
+            if not resume_thread_id:
+                exc = EngineConnectionError("Cannot restore recorded history without a native thread binding")
+                raise _make_agent_startup_error(exc, project_name=meta.project_name, session_id=session_id) from exc
 
         managed = await self._open_handle_for_session(
             session_id=session_id,
@@ -1391,12 +1442,17 @@ class SessionManager:
             expected_account_ref=meta.account_ref,
         )
         try:
-            if managed.handle.engine_thread_id or managed.account_ref:
+            if (
+                managed.handle.engine_thread_id
+                or managed.account_ref
+                or managed.permission_mode != meta.permission_mode
+            ):
                 updated = await self.meta_store.update_engine_binding(
                     session_id,
                     engine_thread_id=managed.handle.engine_thread_id,
                     account_ref=managed.account_ref,
                     engine_kind=managed.engine_kind,
+                    permission_mode=managed.permission_mode,
                 )
                 if not updated:
                     raise FileNotFoundError(session_id)
@@ -1592,6 +1648,9 @@ class SessionManager:
         if queued.state == "queued":
             if managed is None:
                 raise QueuedMessageNotFoundError(message_id)
+            if not managed.handle.capabilities.supports_queue_withdrawal:
+                queued.withdrawal = None
+                raise CapabilityUnsupportedError("queue_withdrawal", engine_kind=managed.engine_kind)
             queued.withdrawing = True
             try:
                 cancelled = await managed.handle.cancel_queued_message(queued.cli_uuid)
@@ -1704,6 +1763,8 @@ class SessionManager:
             raise QueuedMessageNotFoundError(message_id)
         if queued.withdrawing:
             raise QueuedMessageWithdrawalPendingError(message_id)
+        if queued.state == "queued" and not managed.handle.capabilities.supports_queue_withdrawal:
+            raise CapabilityUnsupportedError("queue_withdrawal", engine_kind=managed.engine_kind)
         queued.withdrawal = "send_now"
         queued.withdrawing = True
         try:
@@ -1731,6 +1792,8 @@ class SessionManager:
         async with managed.send_lock:
             if managed.status != "running" or managed.interrupt_requested:
                 return managed.status
+            if not managed.handle.capabilities.supports_interrupt:
+                raise CapabilityUnsupportedError("interrupt", engine_kind=managed.engine_kind)
             managed.interrupt_requested = True
             try:
                 await managed.handle.interrupt()
@@ -1763,12 +1826,7 @@ class SessionManager:
         connection, settings = await self._load_connection_and_settings(target_connection_id)
         target_engine_kind = connection.engine_kind if connection is not None else meta.engine_kind
         driver = self.drivers.require(target_engine_kind)
-        effective_permission = resolve_effective_permission_mode(
-            target_permission_mode,
-            engine_kind=driver.engine_kind,
-            supported_modes=driver.capabilities.supported_permission_modes,
-            enforces_approval_required=driver.capabilities.enforces_approval_required,
-        )
+        effective_permission = driver.capabilities.resolve_permission_mode(target_permission_mode)
 
         same_connection = target_connection_id == meta.connection_id
         same_model = target_model == meta.model
@@ -1840,6 +1898,8 @@ class SessionManager:
                         raise
                     raise SessionConfigSwitchError(f"hot config switch failed: {exc}") from exc
             else:
+                if await self.event_log_store.has_entries(session_id) and not driver.capabilities.supports_cold_resume:
+                    raise CapabilityUnsupportedError("cold_resume", engine_kind=driver.engine_kind)
                 try:
                     new_managed = await self._open_handle_for_session(
                         session_id=session_id,
@@ -1857,13 +1917,19 @@ class SessionManager:
                         existing_allowed_rules=managed.session_allowed_rules,
                     )
                     switch_mode = "reconnect"
-                except (EngineAccountMismatchError, MissingAgentConnectionError, AgentStartupError):
+                except (
+                    EngineAccountMismatchError,
+                    MissingAgentConnectionError,
+                    AgentStartupError,
+                    CapabilityUnsupportedError,
+                ):
                     raise
                 except Exception as exc:
                     raise SessionConfigSwitchError(f"reconnect config switch failed: {exc}") from exc
         else:
             is_subscription = connection is not None and connection.auth_mode == "subscription"
-            live_account = await self._resolve_live_account_ref(driver, connection)
+            explicit_cli_path = get_explicit_cli_paths_from_settings(settings).get(target_engine_kind)
+            live_account = await self._resolve_live_account_ref(driver, connection, explicit_cli_path)
             expected_account = target_account or (
                 connection.account_ref if is_subscription and connection is not None else None
             )
@@ -1876,6 +1942,7 @@ class SessionManager:
                         stderr_lines.append(line)
 
                 identity_spec = EngineSessionSpec(
+                    explicit_cli_path=explicit_cli_path,
                     session_id=session_id,
                     project_name=meta.project_name,
                     project_cwd=self._project_cwd(meta.project_name),
@@ -2101,6 +2168,16 @@ class DriverDelegatedSessionRunner:
             else "You are a managed general child agent for a bounded subtask. "
             "Complete the assigned task using the provided ArcReel MCP tools and return a concise summary."
         )
+        child_mcp_servers: tuple[ResolvedMcpServer, ...] = ()
+        if spec.role != "review":
+            child_mcp_servers = await _load_session_mcp_servers(
+                self._session_factory,
+                data_root=spec.data_root,
+                project_name=spec.project_name,
+                session_id=spec.parent_session_id,
+                user_id=spec.user_id or DEFAULT_USER_ID,
+            )
+
         engine_spec = EngineSessionSpec(
             session_id=spec.delegated_session_id,
             project_name=spec.project_name,
@@ -2113,6 +2190,8 @@ class DriverDelegatedSessionRunner:
             permission_mode="full-access",
             mcp_url=spec.mcp_url,
             mcp_bearer_token=spec.mcp_bearer_token,
+            mcp_servers=child_mcp_servers,
+            explicit_cli_path=get_explicit_cli_paths_from_settings(settings).get(engine_kind),
             append_system_prompt=role_prompt,
             env_overrides=env_overrides,
             pricing=agent_pricing(connection, settings) if connection is not None else AgentPricing(),
