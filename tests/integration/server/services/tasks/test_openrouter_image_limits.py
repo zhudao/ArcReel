@@ -6,8 +6,6 @@
 3. 远端声明上限严格施加在用户覆盖之后，未声明或探测失败时保留既有回退规则。
 """
 
-from __future__ import annotations
-
 import base64
 import io
 from contextlib import asynccontextmanager
@@ -97,10 +95,9 @@ async def _seed_openrouter_model(
 
 
 @pytest.fixture(autouse=True)
-def _reset_cache():
-    generation_context.reset_backend_cache_for_tests()
-    yield
-    generation_context.reset_backend_cache_for_tests()
+def _fresh_backend_cache():
+    with generation_context.bind_backend_cache():
+        yield
 
 
 async def test_openrouter_rejects_override_above_16_and_filters_stale_row(

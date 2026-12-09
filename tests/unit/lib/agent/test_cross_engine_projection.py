@@ -1,7 +1,5 @@
 """High-value tests for cross-engine .agents/skills + AGENTS.md projection, legacy cleanup, and archive export."""
 
-from __future__ import annotations
-
 import errno
 import json
 import os
@@ -344,9 +342,15 @@ def test_restored_project_rebuilds_windows_junction_in_final_directory(tmp_path,
         remove_windows_junction=lambda path: path.unlink(),
     )
     monkeypatch.setattr(profile_manifest, "DEFAULT_PROJECTION_ADAPTER", adapter)
+    from lib.project.project_schema import CURRENT_PROJECT_SCHEMA_VERSION
+
     manager = ProjectManager(tmp_path / "data")
     original = manager.layout.projects_dir / "demo"
     original.mkdir(parents=True)
+    (original / "project.json").write_text(
+        json.dumps({"schema_version": CURRENT_PROJECT_SCHEMA_VERSION, "content_mode": "drama"}),
+        encoding="utf-8",
+    )
     sync_profile_to_project(profile, original, "drama", projection_adapter=adapter)
     deleted_projects.move_in(manager.layout, original, "demo#deleted-20261001T000000Z")
     occupied = manager.layout.projects_dir / "demo"

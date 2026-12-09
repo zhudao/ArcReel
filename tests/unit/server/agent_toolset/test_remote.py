@@ -1,14 +1,12 @@
 """远程 MCP adapter 的错误消息口径。"""
 
-from __future__ import annotations
-
 from pathlib import Path
 
 import pytest
 
 from lib.project.project_manager import ProjectManager
 from server.agent_toolset.remote import _project_relative_outcome, resolve_project_scope
-from server.tool_runtime import ToolOutcome, ToolProblem
+from server.services.runtime import ToolOutcome, ToolProblem
 
 
 def test_project_relative_outcome_rewrites_detail_and_action_only_for_problems(tmp_path: Path) -> None:

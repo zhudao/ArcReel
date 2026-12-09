@@ -1,49 +1,45 @@
-"""Multi-engine SessionManager and DriverDelegatedSessionRunner."""
-
-from __future__ import annotations
+"""Multi-engine SessionManager coordinating live agent sessions."""
 
 import asyncio
 import contextlib
 import json
 import logging
-import os
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from pathlib import Path
-from typing import Any, ClassVar, Literal
+from typing import Any, Literal
 from uuid import uuid4
 
 from sqlalchemy import select
 
 from arcreel_catalog_core import ReasoningEffort
-from lib.agent.agent_memory_paths import project_memory_dir
-from lib.agent.credential_tiers import AgentPricing, agent_pricing, build_anthropic_env
 from lib.agent.permissions import (
     DEFAULT_PERMISSION_MODE,
     PermissionMode,
 )
-from lib.agent.session_config import AgentSessionConfig, CrossEngineSwitchUnsupportedError, MissingAgentConnectionError
+from lib.agent.pricing import UpstreamApiBinding
+from lib.agent.protocols import AgentCredentialType, AgentSourceKind, WireProtocol
+from lib.agent.session_config import (
+    AgentSessionConfig,
+    CrossEngineSwitchUnsupportedError,
+    MissingAgentConnectionError,
+    ResolvedRuntimeSource,
+    resolve_session_runtime_source,
+)
 from lib.backends.providers import PROVIDER_ANTHROPIC, CallStatus
 from lib.billing.ledger import Ledger
-from lib.billing.metering import Usage, token_usage
-from lib.config.env_keys import ANTHROPIC_ENV_KEYS, OTHER_PROVIDER_ENV_KEYS, PROVIDER_SECRET_KEYS
 from lib.config.repository import SystemSettingRepository
 from lib.db import async_session_factory
 from lib.db.base import DEFAULT_USER_ID
-from lib.db.engine import AsyncSessionFactory
 from lib.db.models.agent_connection import AgentConnection
 from lib.db.models.config import SystemSetting
-from lib.db.repositories.agent_connection_repo import AgentConnectionRepository
-from lib.db.repositories.mcp_server_repo import McpServerRepository
-from lib.db.repositories.usage_repo import AgentModelCall
 from lib.db.repositories.wakeup_delivery_repo import WakeupDeliveryRecord
 from lib.i18n import DEFAULT_LOCALE
 from lib.i18n.display_names import agent_provider_id
 from lib.infra.async_thread import run_sync_transaction
 from lib.infra.data_root_layout import DataRootLayout
 from lib.infra.logging_utils import redact_diagnostic_text
-from lib.mcp_registry.models import ResolvedMcpServer
 from server.agent_runtime.cli_manager import get_explicit_cli_paths_from_settings
 from server.agent_runtime.context_usage import (
     ContextUsageTracker,
@@ -51,8 +47,6 @@ from server.agent_runtime.context_usage import (
     snapshot_same_metrics,
 )
 from server.agent_runtime.delegation import (
-    DelegatedExecutionOutcome,
-    DelegatedSessionSpec,
     SessionTokenIssuer,
 )
 from server.agent_runtime.driver import (
@@ -64,25 +58,16 @@ from server.agent_runtime.driver import (
     EngineAccountMismatchError,
     EngineConnectionError,
     EngineInputNotSentError,
-    EngineSessionHandle,
     EngineSessionSpec,
     InputReceipt,
 )
-from server.agent_runtime.drivers.acp import AcpEngineDriver
-from server.agent_runtime.drivers.claude_code import ClaudeCodeDriver, copy_claude_thread_for_switch
-from server.agent_runtime.drivers.codex import CodexDriver
-from server.agent_runtime.drivers.pi import PiDriver
+from server.agent_runtime.drivers.claude_code import copy_claude_thread_for_switch
 from server.agent_runtime.entry_pipeline import SessionEntryPipeline
 from server.agent_runtime.event_log import (
     REPLAYED_USER_ECHO_ENTRY_UUID_KEY,
     REPLAYED_USER_ECHO_KEY,
     EventLogStore,
-    SdkMessageNormalizer,
     build_user_entry,
-)
-from server.agent_runtime.failure_observation import (
-    build_startup_failure_observation,
-    failure_observation_json,
 )
 from server.agent_runtime.models import (
     ContextUsageSnapshot,
@@ -97,344 +82,54 @@ from server.agent_runtime.models import (
 )
 from server.agent_runtime.result_status import resolve_result_status
 from server.agent_runtime.session_store import SessionMetaStore
-from server.agent_runtime.usage_extraction import ModelTurnUsage, TurnUsageMeter
+from server.agent_runtime.usage_extraction import TurnUsageMeter
 from server.agent_runtime.wakeup_delivery import (
     ENTRY_SUBTYPE_WAKEUP_TERMINAL_RESULT,
     WAKEUP_CLIENT_KEY_PREFIX,
     wakeup_client_key,
     wakeup_presentation_client_key,
 )
-from server.auth import EMBEDDED_AGENT_SUB, create_token, is_auth_enabled
-from server.sse_channel import IDLE, EvictNonCriticalAndSignal, SseChannel, empty_stream
+from server.services.sse_channel import IDLE, SseChannel, empty_stream
 
 logger = logging.getLogger(__name__)
 
-APPROVAL_ALWAYS_SETTING_KEY = "agent_approval_always_rules"
-_EMBEDDED_AGENT_TOKEN_EXPIRY_SECONDS = 15 * 60
-_DEFAULT_EMBEDDED_API_BASE = "http://127.0.0.1:1241/api/v1"
 
+from sqlalchemy.exc import SQLAlchemyError
 
-class SessionCapacityError(Exception):
-    """All concurrent session slots are occupied by running sessions."""
-
-
-class UnrecordedMessageError(Exception):
-    """Message was already accepted by the engine but failed to persist to the event log."""
-
-
-class QueuedMessageNotFoundError(Exception):
-    """Queued message not found in the active session."""
-
-
-class QueuedMessageWithdrawalPendingError(Exception):
-    """Withdrawal for this queued message is already in progress."""
-
-
-class SessionBusyError(RuntimeError):
-    """Session is running, has queued messages, or has pending questions/approvals."""
-
-
-class SessionConfigSwitchError(RuntimeError):
-    """Atomic session config switch failed; previous handle and config preserved."""
-
-
-class SessionTranscriptTransferError(SessionConfigSwitchError):
-    """Native history cannot move to the target connection; the user must start a new session."""
-
-
-class SessionArchivedError(RuntimeError):
-    """Legacy archived session is read-only and cannot continue chatting."""
-
-    def __init__(self, session_id: str) -> None:
-        self.session_id = session_id
-        super().__init__(f"session {session_id} is archived read-only")
-
-
-class AgentStartupError(RuntimeError):
-    """Engine session startup failed with sanitized diagnostic observation."""
-
-    def __init__(
-        self,
-        message: str,
-        sdk_stderr: str = "",
-        *,
-        failure_observation: dict[str, Any] | None = None,
-    ) -> None:
-        self.message = message
-        self.sdk_stderr = sdk_stderr
-        self.failure_observation = failure_observation
-        super().__init__(self._compose())
-
-    def _compose(self) -> str:
-        if self.sdk_stderr:
-            return f"{self.message}\n\n{self.sdk_stderr}"
-        return self.message
-
-
-SwitchMode = Literal["hot", "reconnect", "noop"]
-WithdrawalOutcome = Literal["withdrawn", "accepted"]
-SendNowOutcome = Literal["sent", "accepted"]
-
-
-def _make_agent_startup_error(
-    exc: BaseException,
-    *,
-    project_name: str,
-    session_id: str | None,
-    sdk_stderr: str = "",
-) -> AgentStartupError:
-    failure = build_startup_failure_observation(
-        exc,
-        project_name=project_name,
-        session_id=session_id,
-        sdk_stderr=sdk_stderr,
-    )
-    logger.error(
-        "Agent 启动失败 project_name=%s session_id=%s failure_observation=%s",
-        project_name,
-        session_id,
-        failure_observation_json(failure),
-    )
-    return AgentStartupError(
-        redact_diagnostic_text(exc),
-        sdk_stderr=redact_diagnostic_text(sdk_stderr),
-        failure_observation=failure,
-    )
-
-
-def _agent_model_call(usage: ModelTurnUsage) -> AgentModelCall:
-    total = usage.total
-    return AgentModelCall(
-        model=usage.model,
-        requests=tuple(
-            Usage(
-                quantities=token_usage(
-                    input_tokens=request.total_input,
-                    output_tokens=request.output,
-                    cache_read_tokens=request.cache_read,
-                    cache_write_5m_tokens=request.cache_write_5m,
-                    cache_write_1h_tokens=request.cache_write_1h,
-                )
-            )
-            for request in usage.requests
-        ),
-        input_tokens=total.total_input,
-        output_tokens=total.output,
-        cache_read_tokens=total.cache_read,
-        cache_write_5m_tokens=total.cache_write_5m,
-        cache_write_1h_tokens=total.cache_write_1h,
-    )
-
-
-def _content_text(content: str | list[dict[str, Any]]) -> str:
-    if isinstance(content, str):
-        return content
-    return "\n".join(str(block.get("text", "")) for block in content if block.get("type") == "text")
-
-
-def _extract_title_from_content(content: str | list[dict[str, Any]], max_len: int = 80) -> str:
-    text = " ".join(_content_text(content).split()).strip()
-    if len(text) <= max_len:
-        return text
-    return text[: max_len - 1] + "…"
-
-
-def _approval_rule_key(category: str, tool_name: str) -> str:
-    return f"{category}:{tool_name.strip().lower()}"
-
-
-def _parse_always_rules(raw: str | None) -> set[str]:
-    if not raw or not raw.strip():
-        return set()
-    try:
-        data = json.loads(raw)
-        if isinstance(data, list):
-            return {str(item) for item in data if isinstance(item, str) and item}
-    except ValueError:
-        pass
-    return set()
-
-
-def _make_session_channel() -> SseChannel:
-    return SseChannel(
-        overflow=EvictNonCriticalAndSignal(
-            is_critical=lambda message: message.get("type") in ManagedSession._CRITICAL_MESSAGE_TYPES,
-        ),
-    )
-
-
-def _default_driver_registry() -> DriverRegistry:
-    registry = DriverRegistry()
-    registry.register(ClaudeCodeDriver())
-    registry.register(CodexDriver())
-    registry.register(PiDriver())
-    registry.register(AcpEngineDriver())
-    return registry
-
-
-def _build_append_system_prompt(*, project_name: str, project_cwd: Path, data_root: Path, locale: str) -> str:
-    del data_root
-    mem_dir = project_memory_dir(project_cwd)
-    parts = [
-        f"Current ArcReel project: `{project_name}` (workspace directory: `{project_cwd}`).",
-        f"Project memory directory: `{mem_dir}`.",
-        f"Preferred user response locale: `{locale}`.",
-        "Use the bound `arcreel` MCP tools to inspect and update project assets, scripts, storyboards, timelines, generation tasks, and dual-scope LLM Wiki memory (`list/search/read/write/delete_project_memory` and `list/search/read/write/delete_user_memory`).",
-    ]
-    return "\n".join(parts)
-
-
-async def _load_session_mcp_servers(
-    session_factory: AsyncSessionFactory,
-    *,
-    data_root: Path,
-    project_name: str,
-    session_id: str | None,
-    user_id: str,
-) -> tuple[ResolvedMcpServer, ...]:
-    """解析会话启动时要注入的已启用 MCP 服务（实例 → 项目 → 会话三层合并，密钥已解密）。"""
-    async with session_factory() as db:
-        repo = McpServerRepository(db, data_root=data_root)
-        resolved = await repo.resolve_effective(
-            project_name=project_name,
-            session_id=session_id,
-            user_id=user_id,
-            include_disabled=False,
-            decrypt_secrets=True,
-        )
-        return tuple(resolved)
-
-
-def _build_process_env_overrides(
-    *,
-    connection: AgentConnection | None,
-    settings: dict[str, str],
-    role: Literal["main", "general", "review"],
-) -> dict[str, str]:
-    """Build strict subprocess env overrides isolating media secrets and scoping ``ARCREEL_API_TOKEN``."""
-    env: dict[str, str] = {}
-    for key in OTHER_PROVIDER_ENV_KEYS:
-        env[key] = ""
-    for key in PROVIDER_SECRET_KEYS:
-        env[key] = ""
-    for key in ANTHROPIC_ENV_KEYS:
-        env[key] = ""
-
-    if connection is not None and connection.auth_mode == "api_key":
-        if connection.protocol == "anthropic":
-            env.update(build_anthropic_env(connection, settings))
-        else:
-            api_key = (connection.api_key or "").strip()
-            if api_key:
-                env["ARCREEL_UPSTREAM_API_KEY"] = api_key
-            if connection.base_url:
-                env["ARCREEL_UPSTREAM_BASE_URL"] = connection.base_url.strip()
-
-    env["ARCREEL_API_TOKEN"] = ""
-    if role == "main":
-        env["ARCREEL_EMBEDDED_AGENT"] = "1"
-        env["ARCREEL_API_BASE"] = (os.environ.get("ARCREEL_API_BASE") or _DEFAULT_EMBEDDED_API_BASE).rstrip("/")
-        if is_auth_enabled():
-            env["ARCREEL_API_TOKEN"] = create_token(
-                EMBEDDED_AGENT_SUB, expiry_seconds=_EMBEDDED_AGENT_TOKEN_EXPIRY_SECONDS
-            )
-
-    return env
-
-
-@dataclass
-class PendingQuestion:
-    question_id: str
-    payload: dict[str, Any]
-    answer_future: asyncio.Future[dict[str, str]]
-
-
-@dataclass
-class PendingApproval:
-    approval_id: str
-    request: ApprovalRequest
-    decision_future: asyncio.Future[ApprovalResolution]
-    submitting: bool = False
-
-
-@dataclass
-class ManagedSession:
-    """In-memory state of an active multi-engine session."""
-
-    session_id: str
-    handle: EngineSessionHandle
-    engine_kind: str
-    status: SessionStatus = "idle"
-    project_name: str = ""
-    channel: SseChannel = field(default_factory=_make_session_channel)
-    pending_questions: dict[str, PendingQuestion] = field(default_factory=dict)
-    pending_approvals: dict[str, PendingApproval] = field(default_factory=dict)
-    session_allowed_rules: set[str] = field(default_factory=set)
-    queued_messages: list[QueuedMessage] = field(default_factory=list)
-    sent_message_entries: dict[str, str] = field(default_factory=dict)
-    send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    entry_pipeline: SessionEntryPipeline | None = None
-    initial_user_log_entry: dict[str, Any] | None = None
-    last_user_prompt: str = ""
-    agent_pricing: AgentPricing = field(default_factory=AgentPricing)
-    billing_mode: str = "metered"
-    connection_id: int | None = None
-    account_ref: str | None = None
-    permission_mode: PermissionMode = DEFAULT_PERMISSION_MODE
-    model: str | None = None
-    reasoning_effort: ReasoningEffort | None = None
-    mcp_token: str | None = None
-    engine_turn_open: bool = False
-    usage_meter: TurnUsageMeter = field(default_factory=lambda: TurnUsageMeter(resumed=False))
-    context_usage: ContextUsageSnapshot | None = None
-    persisted_context_usage: ContextUsageSnapshot | None = None
-    context_usage_tracker: ContextUsageTracker = field(default_factory=ContextUsageTracker)
-    interrupt_requested: bool = False
-    last_activity: float = field(default_factory=time.monotonic)
-    turn_result: dict[str, Any] | None = None
-    _event_task: asyncio.Task[None] | None = None
-    _running_epoch: int = 0
-
-    _CRITICAL_MESSAGE_TYPES: ClassVar[set[str]] = {
-        "result",
-        "runtime_status",
-        "log_entry",
-        "log_turn_complete",
-        "queued_message",
-        "session_config",
-        "context_usage",
-        "ask_user_question",
-        "approval",
-        "approval_resolved",
-    }
-
-    def enter_running(self) -> bool:
-        self._running_epoch += 1
-        self.last_activity = time.monotonic()
-        if self.status == "running":
-            return False
-        self.status = "running"
-        self.turn_result = None
-        return True
-
-    def can_evict(self, *, idle_before: float | None = None) -> bool:
-        return (
-            self.status != "running"
-            and not self.queued_messages
-            and not self.pending_questions
-            and not self.pending_approvals
-            and (idle_before is None or self.last_activity < idle_before)
-        )
-
-    def find_queued_message(
-        self, *, cli_uuid: str | None = None, message_id: str | None = None
-    ) -> QueuedMessage | None:
-        for queued in self.queued_messages:
-            if (cli_uuid is not None and queued.cli_uuid == cli_uuid) or (
-                message_id is not None and queued.id == message_id
-            ):
-                return queued
-        return None
+from server.agent_runtime.delegated_runner import DriverDelegatedSessionRunner
+from server.agent_runtime.driver import EngineError
+from server.agent_runtime.drivers.base import cancel_and_drain_tasks
+from server.agent_runtime.session_models import (
+    APPROVAL_ALWAYS_SETTING_KEY,
+    AgentStartupError,
+    ManagedSession,
+    PendingApproval,
+    PendingQuestion,
+    QueuedMessageNotFoundError,
+    QueuedMessageWithdrawalPendingError,
+    SendNowOutcome,
+    SessionArchivedError,
+    SessionBusyError,
+    SessionCapacityError,
+    SessionConfigSwitchError,
+    SessionTranscriptTransferError,
+    SwitchMode,
+    UnrecordedMessageError,
+    WithdrawalOutcome,
+    agent_model_call,
+    approval_rule_key,
+    build_append_system_prompt,
+    build_process_env_overrides,
+    content_text,
+    credential_fingerprint_async,
+    default_driver_registry,
+    extract_title_from_content,
+    load_session_mcp_servers,
+    make_agent_startup_error,
+    make_session_channel,
+    parse_always_rules,
+    same_credential_fingerprint,
+)
 
 
 class SessionManager:
@@ -455,7 +150,7 @@ class SessionManager:
         self.data_root = Path(data_root) if data_root is not None else DataRootLayout.current().root
         self.meta_store = meta_store
         self.event_log_store = event_log_store or EventLogStore()
-        self.drivers = drivers or _default_driver_registry()
+        self.drivers = drivers or default_driver_registry()
         self.max_sessions: int | None = max(1, max_sessions) if max_sessions is not None else None
         self.idle_timeout_seconds: float | None = idle_timeout_seconds
 
@@ -571,7 +266,7 @@ class SessionManager:
             return managed.channel
         channel = self._pending_channels.get(session_id)
         if channel is None:
-            channel = _make_session_channel()
+            channel = make_session_channel()
             self._pending_channels[session_id] = channel
         return channel
 
@@ -691,19 +386,35 @@ class SessionManager:
         key = wakeup_client_key(delivery.delivery_id)
         return self._unrecorded_inputs.get(delivery.origin_session_id, {}).get(key) is not None
 
-    async def _load_connection_and_settings(
+    async def _load_runtime_source_and_settings(
         self,
-        connection_id: int | None,
-    ) -> tuple[AgentConnection | None, dict[str, str]]:
+        *,
+        source_kind: AgentSourceKind = "direct",
+        connection_id: int | None = None,
+        provider_id: str | None = None,
+        credential_type: AgentCredentialType | None = None,
+        credential_id: int | None = None,
+        wire_protocol: WireProtocol | None = None,
+        engine_kind: str | None = None,
+        state_namespace: str | None = None,
+        model: str | None = None,
+    ) -> tuple[ResolvedRuntimeSource, dict[str, str]]:
         factory = self._db_session_factory()
         async with factory() as db:
             settings = await SystemSettingRepository(db).get_all()
-            conn = None
-            if connection_id is not None:
-                conn = await AgentConnectionRepository(db).get(connection_id)
-                if conn is None:
-                    raise MissingAgentConnectionError(connection_id)
-            return conn, settings
+            source = await resolve_session_runtime_source(
+                db,
+                source_kind=source_kind,
+                connection_id=connection_id,
+                provider_id=provider_id,
+                credential_type=credential_type,
+                credential_id=credential_id,
+                wire_protocol=wire_protocol,
+                engine_kind=engine_kind,
+                state_namespace=state_namespace,
+                model=model,
+            )
+            return source, settings
 
     async def _resolve_live_account_ref(
         self,
@@ -713,7 +424,7 @@ class SessionManager:
     ) -> str | None:
         if connection is None:
             return None
-        if connection.auth_mode != "subscription":
+        if connection.auth_mode != "oauth":
             return connection.account_ref
         try:
             probe = await driver.probe_auth(
@@ -737,7 +448,7 @@ class SessionManager:
         factory = self._db_session_factory()
         async with factory() as db:
             raw = await SystemSettingRepository(db).get(APPROVAL_ALWAYS_SETTING_KEY)
-        return _parse_always_rules(raw)
+        return parse_always_rules(raw)
 
     async def _persist_always_allowed_rule(self, rule_key: str) -> None:
         factory = self._db_session_factory()
@@ -747,7 +458,7 @@ class SessionManager:
             locked = (
                 select(SystemSetting.value).where(SystemSetting.key == APPROVAL_ALWAYS_SETTING_KEY).with_for_update()
             )
-            rules = _parse_always_rules(await db.scalar(locked))
+            rules = parse_always_rules(await db.scalar(locked))
             rules.add(rule_key)
             await repo.upsert(APPROVAL_ALWAYS_SETTING_KEY, json.dumps(sorted(rules)))
 
@@ -794,7 +505,7 @@ class SessionManager:
         *,
         session_id: str,
         project_name: str,
-        connection: AgentConnection | None,
+        runtime_source: ResolvedRuntimeSource,
         settings: dict[str, str],
         engine_kind: str,
         model: str | None,
@@ -808,20 +519,22 @@ class SessionManager:
         existing_channel: SseChannel | None = None,
         existing_allowed_rules: set[str] | None = None,
     ) -> ManagedSession:
+        connection = runtime_source.connection
+        api_binding = runtime_source.api_binding
         driver = self.drivers.require(engine_kind)
         effective_permission = driver.capabilities.resolve_permission_mode(permission_mode)
-        is_subscription = connection is not None and connection.auth_mode == "subscription"
+        is_oauth = connection is not None and connection.auth_mode == "oauth"
         explicit_cli_path = get_explicit_cli_paths_from_settings(settings).get(driver.engine_kind)
         live_account_ref = await self._resolve_live_account_ref(driver, connection, explicit_cli_path)
-        if live_account_ref is not None or not is_subscription:
+        if live_account_ref is not None or not is_oauth:
             self._verify_account_identity(expected_account_ref, live_account_ref)
 
         project_cwd = self._project_cwd(project_name)
-        pricing = agent_pricing(connection, settings) if connection is not None else AgentPricing()
-        billing_mode = connection.billing_mode if connection is not None else "metered"
-        env_overrides = _build_process_env_overrides(
-            connection=connection,
-            settings=settings,
+        pricing = runtime_source.pricing
+        billing_mode = runtime_source.billing_mode
+        env_overrides = build_process_env_overrides(
+            api_binding=api_binding,
+            model=model,
             role="main",
         )
 
@@ -877,7 +590,7 @@ class SessionManager:
 
         async def _on_approval(request: ApprovalRequest) -> ApprovalResolution:
             managed = managed_holder[0]
-            rule_key = _approval_rule_key(request.category, request.tool_name)
+            rule_key = approval_rule_key(request.category, request.tool_name)
             if rule_key in managed.session_allowed_rules:
                 return ApprovalResolution(decision="allow_once")
             always_rules = await self._load_always_allowed_rules()
@@ -916,7 +629,7 @@ class SessionManager:
 
         handle = None
         try:
-            effective_mcp_servers = await _load_session_mcp_servers(
+            effective_mcp_servers = await load_session_mcp_servers(
                 self._db_session_factory(),
                 data_root=self.data_root,
                 project_name=project_name,
@@ -932,6 +645,7 @@ class SessionManager:
                 user_id=DEFAULT_USER_ID,
                 role="main",
                 connection=connection,
+                api_binding=api_binding,
                 model=model,
                 reasoning_effort=reasoning_effort,
                 permission_mode=effective_permission,
@@ -943,7 +657,7 @@ class SessionManager:
                 resume_thread_id=resume_thread_id,
                 fork_from_thread_id=fork_from_thread_id,
                 fork_anchor_uuid=fork_anchor_uuid,
-                append_system_prompt=_build_append_system_prompt(
+                append_system_prompt=build_append_system_prompt(
                     project_name=project_name,
                     project_cwd=project_cwd,
                     data_root=self.data_root,
@@ -957,7 +671,7 @@ class SessionManager:
             )
 
             if (
-                is_subscription
+                is_oauth
                 and expected_account_ref
                 and live_account_ref is None
                 and (resume_thread_id or fork_from_thread_id)
@@ -968,10 +682,11 @@ class SessionManager:
                     expected_account_ref=expected_account_ref,
                 )
 
-            if is_subscription and live_account_ref is not None:
+            if is_oauth and live_account_ref is not None:
                 spec = replace(spec, verified_account_ref=live_account_ref)
 
             handle = await driver.open_session(spec)
+            fingerprint = await credential_fingerprint_async(api_binding)
             channel = existing_channel or self._get_or_create_channel(session_id)
             managed = ManagedSession(
                 session_id=session_id,
@@ -982,7 +697,14 @@ class SessionManager:
                 session_allowed_rules=set(existing_allowed_rules or ()),
                 agent_pricing=pricing,
                 billing_mode=billing_mode,
+                credential_fingerprint=fingerprint,
+                source_kind=runtime_source.source_kind,
                 connection_id=connection.id if connection is not None else None,
+                provider_id=api_binding.provider_id if api_binding is not None else None,
+                credential_type=api_binding.credential_type if api_binding is not None else None,
+                credential_id=api_binding.credential_id if api_binding is not None else None,
+                wire_protocol=api_binding.wire_protocol if api_binding is not None else None,
+                state_namespace=api_binding.state_namespace if api_binding is not None else None,
                 account_ref=live_account_ref,
                 permission_mode=effective_permission,
                 model=model,
@@ -1000,8 +722,8 @@ class SessionManager:
             managed_holder.append(managed)
 
             await handle.start()
-            actual_account_ref = (handle.account_ref or live_account_ref) if is_subscription else live_account_ref
-            if is_subscription and actual_account_ref is None and connection is not None:
+            actual_account_ref = (handle.account_ref or live_account_ref) if is_oauth else live_account_ref
+            if is_oauth and actual_account_ref is None and connection is not None:
                 expected_account_ref = expected_account_ref or connection.account_ref
             self._verify_account_identity(expected_account_ref, actual_account_ref)
             managed.account_ref = actual_account_ref
@@ -1012,13 +734,15 @@ class SessionManager:
             if self._mcp_token_registry is not None and mcp_token:
                 self._mcp_token_registry.revoke(mcp_token)
             if handle is not None:
-                with contextlib.suppress(Exception):
+                try:
                     await handle.close()
+                except EngineError, OSError, TimeoutError, RuntimeError:
+                    logger.debug("failed closing handle after startup error session_id=%s", session_id, exc_info=True)
             if isinstance(exc, (EngineAccountMismatchError, CapabilityUnsupportedError)) or not isinstance(
                 exc, Exception
             ):
                 raise
-            raise _make_agent_startup_error(
+            raise make_agent_startup_error(
                 exc,
                 project_name=project_name,
                 session_id=session_id,
@@ -1091,8 +815,12 @@ class SessionManager:
             else ("interrupted" if managed.interrupt_requested else "idle")
         )
         managed.status = final_status
-        with contextlib.suppress(Exception):
+        try:
             await self.meta_store.update_status(managed.session_id, final_status)
+        except SQLAlchemyError, OSError:
+            logger.warning(
+                "persisting session status=%s failed for session_id=%s", final_status, managed.session_id, exc_info=True
+            )
         managed.channel.broadcast({"type": "runtime_status", "session_id": managed.session_id, "status": final_status})
 
     async def _handle_engine_frame(self, managed: ManagedSession, frame: dict[str, Any]) -> None:
@@ -1107,8 +835,15 @@ class SessionManager:
                 if was_idle:
                     await self.meta_store.update_status(managed.session_id, "running")
                     if self._autonomous_turn_listener is not None:
-                        with contextlib.suppress(Exception):
+                        try:
                             self._autonomous_turn_listener(managed.project_name, managed.session_id)
+                        except Exception:
+                            logger.warning(
+                                "autonomous turn listener failed project=%s session_id=%s",
+                                managed.project_name,
+                                managed.session_id,
+                                exc_info=True,
+                            )
             elif state == "idle" and managed.engine_turn_open:
                 await self._settle_turn_idle(managed)
             return
@@ -1129,7 +864,7 @@ class SessionManager:
             if isinstance(cli_uuid, str) and cli_uuid in managed.sent_message_entries:
                 content = frame.get("content")
                 if isinstance(content, str | list):
-                    managed.last_user_prompt = _content_text(content)
+                    managed.last_user_prompt = content_text(content)
                 entry_uuid = managed.sent_message_entries[cli_uuid]
                 replayed = {
                     **frame,
@@ -1185,7 +920,7 @@ class SessionManager:
         state = frame.get("state")
         if state in ("started", "accepted"):
             if state == "started":
-                managed.last_user_prompt = _content_text(queued.content)
+                managed.last_user_prompt = content_text(queued.content)
             await self._record_accepted_input(managed, queued)
         elif state in ("cancelled", "dropped"):
             if queued.withdrawal == "send_now":
@@ -1265,9 +1000,12 @@ class SessionManager:
             if status == "interrupted"
             else (CallStatus.FAILED if status == "error" else CallStatus.SUCCESS)
         )
-        provider_tag = (
-            agent_provider_id(managed.connection_id) if managed.connection_id is not None else PROVIDER_ANTHROPIC
-        )
+        if managed.source_kind == "provider" and managed.provider_id:
+            provider_tag = managed.provider_id
+        elif managed.connection_id is not None:
+            provider_tag = agent_provider_id(managed.connection_id)
+        else:
+            provider_tag = PROVIDER_ANTHROPIC
         try:
             await self._ledger.record_agent_turn(
                 project_name=managed.project_name,
@@ -1277,7 +1015,7 @@ class SessionManager:
                 provider=provider_tag,
                 pricing=managed.agent_pricing,
                 status=call_status,
-                calls=[_agent_model_call(u) for u in turn_usages],
+                calls=[agent_model_call(u) for u in turn_usages],
                 billing_mode=managed.billing_mode,
             )
         except Exception:
@@ -1301,8 +1039,10 @@ class SessionManager:
         )
         if not snapshot_same_metrics(managed.persisted_context_usage, snap):
             managed.persisted_context_usage = snap
-            with contextlib.suppress(Exception):
+            try:
                 await self.meta_store.update_context_usage(managed.session_id, snap)
+            except SQLAlchemyError, OSError:
+                logger.debug("persisting context usage failed session_id=%s", managed.session_id, exc_info=True)
 
     async def send_new_session(
         self,
@@ -1312,7 +1052,14 @@ class SessionManager:
         locale: str = DEFAULT_LOCALE,
         user_entry: dict[str, Any] | None = None,
         client_key: str | None = None,
+        source_kind: AgentSourceKind = "direct",
         connection_id: int | None = None,
+        provider_id: str | None = None,
+        credential_type: AgentCredentialType | None = None,
+        credential_id: int | None = None,
+        wire_protocol: WireProtocol | None = None,
+        engine_kind: str | None = None,
+        state_namespace: str | None = None,
         model: str | None = None,
         reasoning_effort: ReasoningEffort | None = None,
         permission_mode: PermissionMode = DEFAULT_PERMISSION_MODE,
@@ -1322,21 +1069,32 @@ class SessionManager:
     ) -> str:
         """Create a brand-new ArcReel-owned session, open its engine handle, and send the first turn."""
         await self._evict_if_at_capacity()
-        connection, settings = await self._load_connection_and_settings(connection_id)
-        engine_kind = connection.engine_kind if connection is not None else "claude_code"
+        runtime_source, settings = await self._load_runtime_source_and_settings(
+            source_kind=source_kind,
+            connection_id=connection_id,
+            provider_id=provider_id,
+            credential_type=credential_type,
+            credential_id=credential_id,
+            wire_protocol=wire_protocol,
+            engine_kind=engine_kind,
+            state_namespace=state_namespace,
+            model=model,
+        )
+        resolved_engine_kind = runtime_source.engine_kind
+        resolved_model = model or runtime_source.model
         session_id = str(uuid4())
         entry = user_entry or build_user_entry(
             [{"type": "text", "text": content}] if isinstance(content, str) else content
         )
-        resolved_title = title or _extract_title_from_content(content)
+        resolved_title = title or extract_title_from_content(content)
 
         managed = await self._open_handle_for_session(
             session_id=session_id,
             project_name=project_name,
-            connection=connection,
+            runtime_source=runtime_source,
             settings=settings,
-            engine_kind=engine_kind,
-            model=model,
+            engine_kind=resolved_engine_kind,
+            model=resolved_model,
             reasoning_effort=reasoning_effort,
             permission_mode=permission_mode,
             locale=locale,
@@ -1348,13 +1106,19 @@ class SessionManager:
                 title=resolved_title,
                 fork_parent_session_id=fork_parent_session_id,
                 fork_anchor_uuid=fork_anchor_uuid,
+                source_kind=managed.source_kind,
                 engine_kind=managed.engine_kind,
                 connection_id=managed.connection_id,
+                provider_id=managed.provider_id,
+                credential_type=managed.credential_type,
+                credential_id=managed.credential_id,
+                wire_protocol=managed.wire_protocol,
+                state_namespace=managed.state_namespace,
                 engine_thread_id=managed.handle.engine_thread_id,
                 account_ref=managed.account_ref,
                 permission_mode=managed.permission_mode,
                 archived_readonly=False,
-                model=model,
+                model=resolved_model,
                 reasoning_effort=reasoning_effort,
             )
             authoritative, _ = await self.event_log_store.append_user_entry(
@@ -1367,7 +1131,7 @@ class SessionManager:
 
             cli_uuid = str(uuid4())
             managed.sent_message_entries[cli_uuid] = str(authoritative["uuid"])
-            managed.last_user_prompt = _content_text(content)
+            managed.last_user_prompt = content_text(content)
             managed.enter_running()
             await self.meta_store.update_status(session_id, "running")
             try:
@@ -1381,10 +1145,14 @@ class SessionManager:
             if self.sessions.get(session_id) is managed:
                 raise
             await self._teardown_managed(managed)
-            with contextlib.suppress(Exception):
+            try:
                 await self.event_log_store.delete_session(session_id)
-            with contextlib.suppress(Exception):
+            except SQLAlchemyError, OSError:
+                logger.warning("rollback event log cleanup failed session_id=%s", session_id, exc_info=True)
+            try:
                 await self.meta_store.delete(session_id)
+            except SQLAlchemyError, OSError:
+                logger.warning("rollback session metadata cleanup failed session_id=%s", session_id, exc_info=True)
             raise
 
         self._install_resident(managed)
@@ -1402,16 +1170,88 @@ class SessionManager:
     ) -> ManagedSession:
         if meta.archived_readonly:
             raise SessionArchivedError(session_id)
-        managed = self.sessions.get(session_id)
-        if managed is not None:
-            async with managed.send_lock:
-                resident = self.sessions.get(session_id)
-                if resident is not None:
-                    return resident
+        resident = self.sessions.get(session_id)
+        if resident is None:
+            await self._evict_if_at_capacity(excluding=session_id)
+        elif meta.source_kind != "provider" and meta.connection_id is None:
+            async with resident.send_lock:
+                if (current := self.sessions.get(session_id)) is not None:
+                    return current
 
-        await self._evict_if_at_capacity(excluding=session_id)
-        connection, settings = await self._load_connection_and_settings(meta.connection_id)
-        engine_kind = connection.engine_kind if connection is not None else meta.engine_kind
+        try:
+            runtime_source, settings = await self._load_runtime_source_and_settings(
+                source_kind=meta.source_kind,
+                connection_id=meta.connection_id,
+                provider_id=meta.provider_id,
+                credential_type=meta.credential_type,
+                credential_id=meta.credential_id,
+                wire_protocol=meta.wire_protocol,
+                engine_kind=meta.engine_kind,
+                state_namespace=meta.state_namespace,
+                model=meta.model,
+            )
+        except MissingAgentConnectionError:
+            if resident is not None:
+                async with resident.send_lock:
+                    if self.sessions.get(session_id) is not resident or resident.status == "running":
+                        raise
+                    self._detach_resident(resident)
+                await self._teardown_managed(resident)
+            raise
+
+        expected_fingerprint = (
+            await credential_fingerprint_async(runtime_source.api_binding)
+            if resident is not None and meta.source_kind == "provider"
+            else None
+        )
+        async with resident.send_lock if resident else contextlib.nullcontext():
+            current = self.sessions.get(session_id)
+            if current is not None:
+                credential_changed = meta.source_kind == "provider" and not same_credential_fingerprint(
+                    current.credential_fingerprint, expected_fingerprint
+                )
+                if credential_changed and current.status == "running":
+                    raise SessionBusyError(
+                        "Credential was updated while a turn is running; retry once the current turn finishes."
+                    )
+                if current is not resident or current.status == "running" or not credential_changed:
+                    return current
+                if not current.handle.capabilities.supports_cold_resume and await self.event_log_store.has_entries(
+                    session_id
+                ):
+                    return current
+            managed = await self._resume_resident(
+                session_id,
+                meta,
+                runtime_source,
+                settings,
+                locale=locale,
+                resumable=resumable,
+                fork_from_thread_id=fork_from_thread_id,
+                fork_anchor_uuid=fork_anchor_uuid,
+                resident=current,
+            )
+            if current is not None:
+                self._detach_resident(current)
+            self._install_resident(managed)
+        if current is not None:
+            await self._teardown_managed(current, close_channel=False)
+        return managed
+
+    async def _resume_resident(
+        self,
+        session_id: str,
+        meta: SessionMeta,
+        runtime_source: ResolvedRuntimeSource,
+        settings: dict[str, str],
+        *,
+        locale: str,
+        resumable: bool,
+        fork_from_thread_id: str | None,
+        fork_anchor_uuid: str | None,
+        resident: ManagedSession | None,
+    ) -> ManagedSession:
+        engine_kind = runtime_source.engine_kind
         driver = self.drivers.require(engine_kind)
         resume_thread_id = meta.engine_thread_id if resumable and not fork_from_thread_id else None
 
@@ -1424,12 +1264,12 @@ class SessionManager:
                 raise CapabilityUnsupportedError("cold_resume", engine_kind=driver.engine_kind)
             if not resume_thread_id:
                 exc = EngineConnectionError("Cannot restore recorded history without a native thread binding")
-                raise _make_agent_startup_error(exc, project_name=meta.project_name, session_id=session_id) from exc
+                raise make_agent_startup_error(exc, project_name=meta.project_name, session_id=session_id) from exc
 
         managed = await self._open_handle_for_session(
             session_id=session_id,
             project_name=meta.project_name,
-            connection=connection,
+            runtime_source=runtime_source,
             settings=settings,
             engine_kind=engine_kind,
             model=meta.model,
@@ -1440,6 +1280,8 @@ class SessionManager:
             fork_from_thread_id=fork_from_thread_id,
             fork_anchor_uuid=fork_anchor_uuid,
             expected_account_ref=meta.account_ref,
+            existing_channel=resident.channel if resident else None,
+            existing_allowed_rules=resident.session_allowed_rules if resident else None,
         )
         try:
             if (
@@ -1459,9 +1301,8 @@ class SessionManager:
         except BaseException as exc:
             await self._teardown_managed(managed)
             if isinstance(exc, Exception):
-                raise _make_agent_startup_error(exc, project_name=meta.project_name, session_id=session_id) from exc
+                raise make_agent_startup_error(exc, project_name=meta.project_name, session_id=session_id) from exc
             raise
-        self._install_resident(managed)
         return managed
 
     async def send_message(
@@ -1496,10 +1337,12 @@ class SessionManager:
             )
             cli_uuid = str(uuid4())
             if not meta.title:
-                title = _extract_title_from_content(content)
+                title = extract_title_from_content(content)
                 if title:
-                    with contextlib.suppress(Exception):
+                    try:
                         await self.meta_store.update_title(session_id, title)
+                    except SQLAlchemyError, OSError:
+                        logger.debug("persisting session title failed session_id=%s", session_id, exc_info=True)
 
             queued = None
             authoritative = None
@@ -1530,7 +1373,7 @@ class SessionManager:
             else:
                 assert authoritative is not None
                 managed.channel.broadcast({"type": "log_entry", "session_id": session_id, "entry": authoritative})
-                managed.last_user_prompt = _content_text(content)
+                managed.last_user_prompt = content_text(content)
                 managed.enter_running()
                 await self.meta_store.update_status(session_id, "running")
                 accepted = {"entry": authoritative}
@@ -1605,7 +1448,7 @@ class SessionManager:
         if pending.submitting or pending.decision_future.done():
             raise FileNotFoundError(f"approval {approval_id} was already resolved")
         pending.submitting = True
-        rule_key = _approval_rule_key(pending.request.category, pending.request.tool_name)
+        rule_key = approval_rule_key(pending.request.category, pending.request.tool_name)
         try:
             if resolution.decision == "allow_always":
                 await self._persist_always_allowed_rule(rule_key)
@@ -1807,7 +1650,14 @@ class SessionManager:
         session_id: str,
         meta: SessionMeta,
         *,
-        target_connection_id: int | None,
+        target_source_kind: AgentSourceKind = "direct",
+        target_connection_id: int | None = None,
+        target_provider_id: str | None = None,
+        target_credential_type: AgentCredentialType | None = None,
+        target_credential_id: int | None = None,
+        target_wire_protocol: WireProtocol | None = None,
+        target_engine_kind: str | None = None,
+        target_state_namespace: str | None = None,
         target_model: str | None,
         target_reasoning_effort: ReasoningEffort | None,
         target_permission_mode: PermissionMode,
@@ -1823,46 +1673,87 @@ class SessionManager:
         if managed is not None and not managed.can_evict():
             raise SessionBusyError(f"session {session_id} is busy")
 
-        connection, settings = await self._load_connection_and_settings(target_connection_id)
-        target_engine_kind = connection.engine_kind if connection is not None else meta.engine_kind
-        driver = self.drivers.require(target_engine_kind)
+        runtime_source, settings = await self._load_runtime_source_and_settings(
+            source_kind=target_source_kind,
+            connection_id=target_connection_id,
+            provider_id=target_provider_id,
+            credential_type=target_credential_type,
+            credential_id=target_credential_id,
+            wire_protocol=target_wire_protocol,
+            engine_kind=target_engine_kind or meta.engine_kind,
+            state_namespace=target_state_namespace,
+            model=target_model,
+        )
+        connection = runtime_source.connection
+        api_binding = runtime_source.api_binding
+        resolved_engine_kind = runtime_source.engine_kind
+        driver = self.drivers.require(resolved_engine_kind)
         effective_permission = driver.capabilities.resolve_permission_mode(target_permission_mode)
 
-        same_connection = target_connection_id == meta.connection_id
+        same_source = (
+            target_source_kind == meta.source_kind
+            and target_connection_id == meta.connection_id
+            and target_provider_id == meta.provider_id
+            and target_credential_type == meta.credential_type
+            and target_credential_id == meta.credential_id
+            and target_wire_protocol == meta.wire_protocol
+            and (api_binding.state_namespace if api_binding else None) == meta.state_namespace
+        )
         same_model = target_model == meta.model
         same_effort = target_reasoning_effort == meta.reasoning_effort
         same_permission = effective_permission == meta.permission_mode
 
-        if same_connection and same_model and same_effort and same_permission:
+        if same_source and same_model and same_effort and same_permission:
             if defaults is not None:
                 await self.meta_store.update_config(
                     session_id,
+                    source_kind=target_source_kind,
                     connection_id=target_connection_id,
+                    provider_id=target_provider_id,
+                    credential_type=target_credential_type,
+                    credential_id=target_credential_id,
+                    wire_protocol=target_wire_protocol,
+                    state_namespace=api_binding.state_namespace if api_binding else None,
                     model=target_model,
                     reasoning_effort=target_reasoning_effort,
                     permission_mode=effective_permission,
-                    engine_kind=target_engine_kind,
+                    engine_kind=resolved_engine_kind,
                     defaults=defaults,
                 )
             return "noop"
 
         switch_mode: SwitchMode = "reconnect"
         new_managed: ManagedSession | None = None
-        clear_context = not (same_connection and same_model)
+        clear_context = not (same_source and same_model)
 
         resume_thread = meta.engine_thread_id
-        target_account = meta.account_ref if same_connection else (connection.account_ref if connection else None)
-        if not same_connection and target_engine_kind == meta.engine_kind == "claude_code":
-            source: AgentConnection | int | None
-            try:
-                source, _ = await self._load_connection_and_settings(meta.connection_id)
-            except MissingAgentConnectionError:
-                source = meta.connection_id
+        target_account = meta.account_ref if same_source else (connection.account_ref if connection else None)
+        if not same_source and resolved_engine_kind == meta.engine_kind == "claude_code":
+            source_ref: AgentConnection | UpstreamApiBinding | str | None
+            if meta.source_kind == "provider" and meta.state_namespace:
+                source_ref = meta.state_namespace
+            else:
+                try:
+                    prev_source, _ = await self._load_runtime_source_and_settings(
+                        source_kind=meta.source_kind,
+                        connection_id=meta.connection_id,
+                        provider_id=meta.provider_id,
+                        credential_type=meta.credential_type,
+                        credential_id=meta.credential_id,
+                        wire_protocol=meta.wire_protocol,
+                        engine_kind=meta.engine_kind,
+                        state_namespace=meta.state_namespace,
+                        model=meta.model,
+                    )
+                    source_ref = prev_source.api_binding or prev_source.connection
+                except MissingAgentConnectionError:
+                    source_ref = meta.state_namespace
+            target_ref: AgentConnection | UpstreamApiBinding | None = api_binding or connection
             try:
                 await run_sync_transaction(
                     copy_claude_thread_for_switch,
-                    source,
-                    connection,
+                    source_ref,
+                    target_ref,
                     data_root=self.data_root,
                     project_cwd=self._project_cwd(meta.project_name),
                     thread_id=resume_thread,
@@ -1875,10 +1766,16 @@ class SessionManager:
 
         if managed is not None:
             can_hot_switch = (
-                same_connection
-                and same_effort
-                and (same_model or managed.handle.capabilities.supports_hot_model_switch)
+                same_source and same_effort and (same_model or managed.handle.capabilities.supports_hot_model_switch)
             )
+            if (
+                not same_model
+                and resolved_engine_kind == "claude_code"
+                and api_binding is not None
+                and api_binding.wire_protocol == "anthropic"
+                and not api_binding.is_official_anthropic
+            ):
+                can_hot_switch = False
             if can_hot_switch:
                 try:
                     if not same_model:
@@ -1893,6 +1790,7 @@ class SessionManager:
                         if not same_permission:
                             await managed.handle.set_permission_mode(meta.permission_mode)
                     except BaseException:
+                        logger.warning("hot config switch rollback failed session_id=%s", session_id, exc_info=True)
                         await self.close_session(session_id, reason="hot switch rollback failed")
                     if not isinstance(exc, Exception):
                         raise
@@ -1904,9 +1802,9 @@ class SessionManager:
                     new_managed = await self._open_handle_for_session(
                         session_id=session_id,
                         project_name=meta.project_name,
-                        connection=connection,
+                        runtime_source=runtime_source,
                         settings=settings,
-                        engine_kind=target_engine_kind,
+                        engine_kind=resolved_engine_kind,
                         model=target_model,
                         reasoning_effort=target_reasoning_effort,
                         permission_mode=effective_permission,
@@ -1927,17 +1825,17 @@ class SessionManager:
                 except Exception as exc:
                     raise SessionConfigSwitchError(f"reconnect config switch failed: {exc}") from exc
         else:
-            is_subscription = connection is not None and connection.auth_mode == "subscription"
-            explicit_cli_path = get_explicit_cli_paths_from_settings(settings).get(target_engine_kind)
+            is_oauth = connection is not None and connection.auth_mode == "oauth"
+            explicit_cli_path = get_explicit_cli_paths_from_settings(settings).get(resolved_engine_kind)
             live_account = await self._resolve_live_account_ref(driver, connection, explicit_cli_path)
             expected_account = target_account or (
-                connection.account_ref if is_subscription and connection is not None else None
+                connection.account_ref if is_oauth and connection is not None else None
             )
-            if is_subscription and expected_account and live_account is None:
+            if is_oauth and expected_account and live_account is None:
                 stderr_lines: list[str] = []
 
                 def _on_identity_stderr(line: str) -> None:
-                    logger.warning("agent engine stderr (%s): %s", target_engine_kind, redact_diagnostic_text(line))
+                    logger.warning("agent engine stderr (%s): %s", resolved_engine_kind, redact_diagnostic_text(line))
                     if len(stderr_lines) < 200:
                         stderr_lines.append(line)
 
@@ -1950,16 +1848,17 @@ class SessionManager:
                     user_id=DEFAULT_USER_ID,
                     role="main",
                     connection=connection,
+                    api_binding=api_binding,
                     model=target_model,
                     reasoning_effort=target_reasoning_effort,
                     permission_mode=effective_permission,
                     locale=locale,
-                    env_overrides=_build_process_env_overrides(
-                        connection=connection,
-                        settings=settings,
+                    env_overrides=build_process_env_overrides(
+                        api_binding=api_binding,
+                        model=target_model,
                         role="main",
                     ),
-                    pricing=agent_pricing(connection, settings) if connection is not None else AgentPricing(),
+                    pricing=runtime_source.pricing,
                     on_stderr=_on_identity_stderr,
                 )
                 try:
@@ -1971,7 +1870,7 @@ class SessionManager:
                 except EngineAccountMismatchError:
                     raise
                 except Exception as exc:
-                    raise _make_agent_startup_error(
+                    raise make_agent_startup_error(
                         exc,
                         project_name=meta.project_name,
                         session_id=session_id,
@@ -1982,17 +1881,24 @@ class SessionManager:
             target_account = live_account
 
         new_account_ref = new_managed.account_ref if new_managed is not None else target_account
+        final_namespace = api_binding.state_namespace if api_binding is not None else None
         try:
             async with managed.send_lock if managed is not None else contextlib.nullcontext():
                 updated = await self.meta_store.update_config(
                     session_id,
+                    source_kind=target_source_kind,
                     connection_id=target_connection_id,
+                    provider_id=target_provider_id,
+                    credential_type=target_credential_type,
+                    credential_id=target_credential_id,
+                    wire_protocol=target_wire_protocol,
+                    state_namespace=final_namespace,
                     model=target_model,
                     reasoning_effort=target_reasoning_effort,
                     permission_mode=effective_permission,
-                    engine_kind=target_engine_kind,
+                    engine_kind=resolved_engine_kind,
                     account_ref=new_account_ref,
-                    account_ref_provided=not same_connection,
+                    account_ref_provided=not same_source,
                     engine_thread_id=new_managed.handle.engine_thread_id if new_managed else None,
                     clear_context_usage=clear_context,
                     defaults=defaults,
@@ -2002,11 +1908,13 @@ class SessionManager:
                 if new_managed is not None and managed is not None:
                     self._install_resident(new_managed)
                 elif managed is not None:
+                    managed.agent_pricing = runtime_source.pricing
+                    managed.billing_mode = runtime_source.billing_mode
                     managed.model = target_model
                     managed.reasoning_effort = target_reasoning_effort
                     managed.permission_mode = effective_permission
                     if clear_context:
-                        managed.context_usage_tracker.reset()
+                        managed.context_usage_tracker = ContextUsageTracker(pricing=runtime_source.pricing)
                         managed.context_usage = None
                         managed.persisted_context_usage = None
 
@@ -2018,7 +1926,7 @@ class SessionManager:
             elif managed is not None and switch_mode == "hot":
                 await self.close_session(session_id, reason="config commit failed")
             if isinstance(exc, Exception):
-                raise _make_agent_startup_error(
+                raise make_agent_startup_error(
                     exc, project_name=meta.project_name, session_id=session_id, sdk_stderr=""
                 ) from exc
             raise
@@ -2035,8 +1943,13 @@ class SessionManager:
                     "session_id": session_id,
                     "config_epoch": self._config_epoch,
                     "config_revision": rev,
-                    "engine_kind": target_engine_kind,
+                    "source_kind": target_source_kind,
+                    "engine_kind": resolved_engine_kind,
                     "connection_id": target_connection_id,
+                    "provider_id": target_provider_id,
+                    "credential_type": target_credential_type,
+                    "credential_id": target_credential_id,
+                    "wire_protocol": target_wire_protocol,
                     "model": target_model,
                     "reasoning_effort": target_reasoning_effort,
                     "permission_mode": effective_permission,
@@ -2103,17 +2016,17 @@ class SessionManager:
                 pa.decision_future.cancel()
         managed.pending_approvals.clear()
 
-        with contextlib.suppress(Exception):
+        try:
             await managed.handle.close(interrupt_first=interrupt_first or managed.status == "running")
+        except EngineError, OSError, TimeoutError, RuntimeError:
+            logger.debug("handle close failed during teardown session_id=%s", managed.session_id, exc_info=True)
 
         if (
             managed._event_task is not None
             and managed._event_task is not asyncio.current_task()
             and not managed._event_task.done()
         ):
-            managed._event_task.cancel()
-            with contextlib.suppress(BaseException):
-                await managed._event_task
+            await cancel_and_drain_tasks((managed._event_task,))
 
         if close_channel:
             managed.channel.end_streams()
@@ -2121,194 +2034,12 @@ class SessionManager:
     async def shutdown_gracefully(self) -> None:
         self.stop_streams()
         if self._patrol_task is not None and not self._patrol_task.done():
-            self._patrol_task.cancel()
-            with contextlib.suppress(BaseException):
-                await self._patrol_task
+            await cancel_and_drain_tasks((self._patrol_task,))
         for sid in list(self.sessions):
             await self.close_session(sid, reason="server shutdown")
         self._pending_channels.clear()
         self._pending_messages.clear()
         self._unrecorded_inputs.clear()
-
-
-class DriverDelegatedSessionRunner:
-    """Production ``DelegatedSessionRunner`` running single-layer child sessions on ``DriverRegistry``."""
-
-    def __init__(
-        self,
-        *,
-        drivers: DriverRegistry,
-        meta_store: SessionMetaStore,
-        session_factory=None,
-        ledger: Ledger | None = None,
-    ) -> None:
-        self._drivers = drivers
-        self._meta_store = meta_store
-        self._session_factory = (
-            session_factory or getattr(meta_store, "_session_factory", None) or async_session_factory
-        )
-        self._ledger = ledger or Ledger(session_factory=self._session_factory)
-
-    async def run_delegated_session(self, spec: DelegatedSessionSpec) -> DelegatedExecutionOutcome:
-        connection, settings, model = await self._resolve_child_connection(spec)
-        engine_kind = connection.engine_kind if connection is not None else "claude_code"
-        driver = self._drivers.require(engine_kind)
-
-        project_cwd = DataRootLayout(spec.data_root).projects_dir / spec.project_name
-        env_overrides = _build_process_env_overrides(
-            connection=connection,
-            settings=settings,
-            role=spec.role,
-        )
-        role_prompt = (
-            "You are a read-only visual/content review child agent. "
-            "Use ONLY the read-only MCP tools to inspect assets/scripts/videos and return a clear review summary. "
-            "Do NOT attempt to modify files or enqueue paid generation."
-            if spec.role == "review"
-            else "You are a managed general child agent for a bounded subtask. "
-            "Complete the assigned task using the provided ArcReel MCP tools and return a concise summary."
-        )
-        child_mcp_servers: tuple[ResolvedMcpServer, ...] = ()
-        if spec.role != "review":
-            child_mcp_servers = await _load_session_mcp_servers(
-                self._session_factory,
-                data_root=spec.data_root,
-                project_name=spec.project_name,
-                session_id=spec.parent_session_id,
-                user_id=spec.user_id or DEFAULT_USER_ID,
-            )
-
-        engine_spec = EngineSessionSpec(
-            session_id=spec.delegated_session_id,
-            project_name=spec.project_name,
-            project_cwd=project_cwd,
-            data_root=spec.data_root,
-            user_id=spec.user_id,
-            role=spec.role,
-            connection=connection,
-            model=model,
-            permission_mode="full-access",
-            mcp_url=spec.mcp_url,
-            mcp_bearer_token=spec.mcp_bearer_token,
-            mcp_servers=child_mcp_servers,
-            explicit_cli_path=get_explicit_cli_paths_from_settings(settings).get(engine_kind),
-            append_system_prompt=role_prompt,
-            env_overrides=env_overrides,
-            pricing=agent_pricing(connection, settings) if connection is not None else AgentPricing(),
-        )
-
-        handle = await driver.open_session(engine_spec)
-        normalizer = SdkMessageNormalizer(capture_failures=False)
-        usage_meter = TurnUsageMeter(resumed=False)
-        result_model_usage: object = None
-        final_texts: list[str] = []
-        result_text: str | None = None
-        result_seen = False
-        is_error = False
-
-        try:
-            await handle.start()
-            await handle.send_message(spec.task, message_uuid=str(uuid4()))
-            async for frame in handle.events():
-                msg_type = frame.get("type")
-                if msg_type == "assistant":
-                    usage_meter.observe(frame)
-                for entry in normalizer.normalize(
-                    frame,
-                    project_name=spec.project_name,
-                    session_id=spec.parent_session_id,
-                ):
-                    await spec.emit_event(entry)
-                if msg_type == "assistant":
-                    for block in frame.get("content") or []:
-                        if isinstance(block, dict) and block.get("type") == "text":
-                            text = str(block.get("text") or "").strip()
-                            if text:
-                                final_texts.append(text)
-                elif msg_type == "result":
-                    result_seen = True
-                    result_model_usage = frame.get("model_usage")
-                    if frame.get("is_error"):
-                        is_error = True
-                    raw_res = frame.get("result")
-                    if isinstance(raw_res, str) and raw_res.strip():
-                        result_text = raw_res.strip()
-                    break
-        finally:
-            with contextlib.suppress(Exception):
-                await handle.close()
-            status = CallStatus.FAILED if is_error or not result_seen else CallStatus.SUCCESS
-            await self._record_child_usage(spec, connection, settings, usage_meter, result_model_usage, status)
-
-        summary = result_text or (final_texts[-1] if final_texts else "")
-        if not result_seen:
-            return DelegatedExecutionOutcome(
-                status="failed",
-                summary="\n".join(final_texts) or "Delegated child session ended before its result",
-                error="Delegated child session ended before its result",
-            )
-        if is_error:
-            return DelegatedExecutionOutcome(
-                status="failed",
-                summary=summary or "Delegated child session failed",
-                error=summary or "Delegated child session failed",
-            )
-        return DelegatedExecutionOutcome(status="completed", summary=summary or "Completed")
-
-    async def _record_child_usage(
-        self,
-        spec: DelegatedSessionSpec,
-        connection: AgentConnection | None,
-        settings: dict[str, str],
-        usage_meter: TurnUsageMeter,
-        model_usage: object,
-        status: CallStatus,
-    ) -> None:
-        """子会话用量计入发起委派的父会话，按子会话所用接入的计价与 billing_mode 入账。"""
-        turn_usages = usage_meter.close_turn(model_usage)
-        if not turn_usages:
-            return
-        try:
-            await self._ledger.record_agent_turn(
-                project_name=spec.project_name,
-                session_id=spec.parent_session_id,
-                prompt=spec.task,
-                user_id=spec.user_id or DEFAULT_USER_ID,
-                provider=agent_provider_id(connection.id) if connection is not None else PROVIDER_ANTHROPIC,
-                pricing=agent_pricing(connection, settings) if connection is not None else AgentPricing(),
-                status=status,
-                calls=[_agent_model_call(u) for u in turn_usages],
-                billing_mode=connection.billing_mode if connection is not None else "metered",
-            )
-        except Exception:
-            logger.exception("记录委派子会话用量失败 delegated_session_id=%s", spec.delegated_session_id)
-
-    async def _resolve_child_connection(
-        self,
-        spec: DelegatedSessionSpec,
-    ) -> tuple[AgentConnection | None, dict[str, str], str | None]:
-        parent_meta = await self._meta_store.get(spec.parent_session_id)
-        target_conn_id: int | None = None
-        if spec.connection_id is not None:
-            try:
-                target_conn_id = int(spec.connection_id)
-            except ValueError as exc:
-                raise EngineConnectionError(f"invalid delegated connection_id: {spec.connection_id!r}") from exc
-        elif parent_meta is not None:
-            target_conn_id = parent_meta.connection_id
-
-        async with self._session_factory() as db:
-            settings = await SystemSettingRepository(db).get_all()
-            repo = AgentConnectionRepository(db)
-            conn: AgentConnection | None = None
-            if target_conn_id is not None:
-                conn = await repo.get(target_conn_id)
-                if conn is None:
-                    raise MissingAgentConnectionError(target_conn_id)
-            else:
-                conn = await repo.get_active()
-        model = spec.model or (parent_meta.model if parent_meta is not None and spec.connection_id is None else None)
-        return conn, settings, model
 
 
 __all__ = [

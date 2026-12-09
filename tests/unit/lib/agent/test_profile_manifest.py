@@ -5,8 +5,6 @@
 ``tests/test_project_manager_symlink.py`` 里覆盖。
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 
@@ -838,10 +836,11 @@ def test_force_resync_invalid_mode_raises(tmp_path: Path) -> None:
 
 def _setup_pm_with_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple:
     """构造 ProjectManager + 指向 _make_profile 生成的 profile 目录。"""
+    from lib.project import agent_profile_sync
     from lib.project import project_manager as pm_module
 
     profile = _make_profile(tmp_path)
-    monkeypatch.setattr(pm_module, "agent_profile_dir", lambda: profile)
+    monkeypatch.setattr(agent_profile_sync, "agent_profile_dir", lambda: profile)
     pm = pm_module.ProjectManager(data_root=str(tmp_path / "projects"))
     return pm, profile
 
@@ -862,13 +861,19 @@ def test_create_project_default_is_narration(tmp_path: Path, monkeypatch: pytest
     assert (project_dir / "AGENTS.md").read_text() == "narration top"
 
 
+from lib.project.project_migration_failure import UnsupportedProjectSchemaError
+from lib.project.project_schema import CURRENT_PROJECT_SCHEMA_VERSION
+
+
 def test_sync_agent_profile_reads_content_mode_from_project_json(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pm, _ = _setup_pm_with_profile(tmp_path, monkeypatch)
     project_dir = pm.create_project("demo", content_mode="narration")
     pj_path = project_dir / "project.json"
-    pj_path.write_text(json.dumps({"title": "demo", "content_mode": "drama"}))
+    pj_path.write_text(
+        json.dumps({"schema_version": CURRENT_PROJECT_SCHEMA_VERSION, "title": "demo", "content_mode": "drama"})
+    )
     pm.sync_agent_profile(project_dir)
     assert (project_dir / "AGENTS.md").read_text() == "drama top"
 
@@ -879,7 +884,7 @@ def test_sync_agent_profile_missing_mode_fallback_narration(
     pm, _ = _setup_pm_with_profile(tmp_path, monkeypatch)
     project_dir = pm.create_project("demo", content_mode="narration")
     pj_path = project_dir / "project.json"
-    pj_path.write_text(json.dumps({"title": "demo"}))
+    pj_path.write_text(json.dumps({"schema_version": CURRENT_PROJECT_SCHEMA_VERSION, "title": "demo"}))
     pm.sync_agent_profile(project_dir)
     assert (project_dir / "AGENTS.md").read_text() == "narration top"
 
@@ -888,7 +893,9 @@ def test_sync_agent_profile_invalid_mode_raises(tmp_path: Path, monkeypatch: pyt
     pm, _ = _setup_pm_with_profile(tmp_path, monkeypatch)
     project_dir = pm.create_project("demo", content_mode="narration")
     pj_path = project_dir / "project.json"
-    pj_path.write_text(json.dumps({"title": "demo", "content_mode": "garbage"}))
+    pj_path.write_text(
+        json.dumps({"schema_version": CURRENT_PROJECT_SCHEMA_VERSION, "title": "demo", "content_mode": "garbage"})
+    )
     with pytest.raises(ValueError, match="content_mode"):
         pm.sync_agent_profile(project_dir)
 
@@ -899,8 +906,25 @@ def test_sync_agent_profile_corrupt_json_raises(tmp_path: Path, monkeypatch: pyt
     pm, _ = _setup_pm_with_profile(tmp_path, monkeypatch)
     project_dir = pm.create_project("demo", content_mode="drama")
     (project_dir / "project.json").write_text("{not json")
-    with pytest.raises(json.JSONDecodeError):
+    with pytest.raises(UnsupportedProjectSchemaError):
         pm.sync_agent_profile(project_dir)
+    assert (project_dir / "AGENTS.md").read_text() == "drama top"
+
+
+def test_sync_and_force_resync_profile_refuse_incompatible_schema_without_writing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pm, _ = _setup_pm_with_profile(tmp_path, monkeypatch)
+    legacy_dir = pm.projects_dir / "legacy-v21"
+    legacy_dir.mkdir(parents=True)
+    (legacy_dir / "project.json").write_text(json.dumps({"schema_version": 21, "content_mode": "narration"}))
+
+    with pytest.raises(UnsupportedProjectSchemaError):
+        pm.sync_agent_profile(legacy_dir)
+    with pytest.raises(UnsupportedProjectSchemaError):
+        pm.force_resync_profile(legacy_dir)
+
+    assert sorted(p.name for p in legacy_dir.iterdir()) == ["project.json"]
 
 
 def test_sync_all_agent_profiles_isolates_corrupt_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

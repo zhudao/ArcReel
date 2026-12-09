@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
@@ -8,6 +6,7 @@ from arcreel_catalog_core import AGENT_WIRE_PROTOCOLS
 from lib.backends.agnes_shared import AGNES_BASE_URL
 from lib.backends.ark_shared import ARK_BASE_URL
 from lib.backends.dashscope_shared import DASHSCOPE_BASE_URL
+from lib.backends.gemini_shared import OFFICIAL_GOOGLE_AISTUDIO_BASE_URL
 from lib.backends.minimax_shared import MINIMAX_BASE_URL, MINIMAX_INTL_BASE_URL
 from lib.config.url_utils import OFFICIAL_ANTHROPIC_BASE_URL, OFFICIAL_OPENAI_BASE_URL
 
@@ -337,6 +336,7 @@ PROVIDER_REGISTRY: dict[str, ProviderMeta] = {
         secret_keys=["api_key"],
         agent_protocols=("gemini",),
         default_agent_protocol="gemini",
+        protocol_base_urls={"gemini": OFFICIAL_GOOGLE_AISTUDIO_BASE_URL.rstrip("/")},
     ),
     "gemini-vertex": ProviderMeta(
         display_name="Vertex AI",

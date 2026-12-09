@@ -1,10 +1,8 @@
 """ViduVideoBackend 单元测试 — 重点：endpoint 选择、duration 强制、resolution 原样透传、build_request 字段。"""
 
-from __future__ import annotations
-
 from base64 import b64encode
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -65,11 +63,9 @@ class TestBackendBasics:
         assert builtin_video_capabilities_for_model("vidu", "viduq3-turbo").last_frame is True
 
     async def test_marks_resubmit_unsafe_after_task_creation(self, video_output_path: Path):
+        from tests.http_capture import capture_http
+
         backend = _profile(DEFAULT_MODEL)(api_key="test-key")
-        client = MagicMock()
-        client_context = MagicMock()
-        client_context.__aenter__ = AsyncMock(return_value=client)
-        client_context.__aexit__ = AsyncMock(return_value=False)
         resubmit_unsafe = MagicMock()
         request = VideoGenerationRequest(
             prompt="x",
@@ -77,16 +73,13 @@ class TestBackendBasics:
             on_provider_resubmit_unsafe=resubmit_unsafe,
         )
 
-        with (
-            patch("lib.backends.video_backends.vidu.create_vidu_client", return_value=client_context),
-            patch.object(backend, "_create_task", new=AsyncMock(return_value={"task_id": "job-1"})),
-            patch(
-                "lib.backends.video_backends.vidu.poll_with_retry",
-                new=AsyncMock(side_effect=RuntimeError("poll failed")),
-            ),
-            pytest.raises(RuntimeError, match="poll failed"),
-        ):
-            await backend.generate(request)
+        with capture_http() as router:
+            router.post("https://api.vidu.cn/ent/v2/text2video").respond(json={"task_id": "job-1"})
+            router.get("https://api.vidu.cn/ent/v2/tasks/job-1/creations").respond(
+                json={"id": "job-1", "state": "failed", "err_code": "poll_failed"}
+            )
+            with pytest.raises(RuntimeError, match="Vidu 任务失败"):
+                await backend.generate(request)
 
         resubmit_unsafe.assert_called_once_with()
 
@@ -408,7 +401,7 @@ class TestCreateTask413:
     """413 规整：_create_task 透出保留状态码的 httpx2.HTTPStatusError（咽喉层据此降档）。"""
 
     async def test_create_task_413_surfaces_httpstatuserror_no_retry(self):
-        from unittest.mock import AsyncMock, MagicMock
+        from unittest.mock import MagicMock
 
         import httpx2
 
@@ -434,7 +427,6 @@ class TestCreateTaskRetry:
     """create 阶段遵循单层共享提交重试策略（最多 3 次）。"""
 
     async def test_read_timeout_retries_up_to_three_attempts(self):
-        from unittest.mock import AsyncMock
 
         import httpx2
 
@@ -447,7 +439,7 @@ class TestCreateTaskRetry:
         assert client.post.call_count == 3
 
     async def test_connect_error_retries(self):
-        from unittest.mock import AsyncMock, MagicMock
+        from unittest.mock import MagicMock
 
         import httpx2
 

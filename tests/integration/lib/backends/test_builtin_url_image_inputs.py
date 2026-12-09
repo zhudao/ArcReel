@@ -1,7 +1,5 @@
 """内置高频通道 URL 传图、MiniMax H3 JSON 变体、Grok SDK、直签零回源、asset:// 优先级、压缩跳过与安全续跑集成测试。"""
 
-from __future__ import annotations
-
 import hashlib
 import io
 import json
@@ -59,7 +57,7 @@ from lib.material.external_image_supply import (
 )
 from lib.material.storage import ObjectLocator
 from lib.project.project_manager import ProjectManager
-from server.routers import external_image_relay
+from server.routers.providers import external_image_relay
 from tests.fakes import (
     ark_video_routes,
     bind_session_factory,

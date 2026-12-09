@@ -1,7 +1,5 @@
 """整本源文文件的插入、替换、编辑、删除与调序：在真实的临时项目目录上只经公开命令验证账本、集文件与确认握手。"""
 
-from __future__ import annotations
-
 import json
 from contextlib import ExitStack
 from pathlib import Path
@@ -63,7 +61,7 @@ def _project_dir(tmp_path: Path, episodes: list[dict], *, files=("a.txt", "b.txt
     for name in files:
         (project_dir / "source" / name).write_text(TEXTS[name], encoding="utf-8")
     project = {
-        "schema_version": 3,
+        "schema_version": 22,
         "title": "测试项目",
         "content_mode": "narration",
         "generation_mode": "storyboard",

@@ -1,7 +1,5 @@
 """文本与音频统一运行时解析、装配与纯能力内核收口测试（Issue #4015）。"""
 
-from __future__ import annotations
-
 from dataclasses import fields
 from datetime import date
 
@@ -309,7 +307,7 @@ class TestAudioRuntimeAndAssembly:
 
     async def test_custom_audio_fallback_discontinued_and_profile_preserve_voices(self, db_factory, monkeypatch):
         bind_session_factory(monkeypatch, db_factory)
-        generation_context.reset_backend_cache_for_tests()
+        generation_context.invalidate_backend_cache()
         audio_model = next(mid for mid, info in catalog.list_models("dashscope").items() if info.media_type == "audio")
         pid = await _seed_custom_provider(
             db_factory,

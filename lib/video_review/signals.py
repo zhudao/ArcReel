@@ -8,8 +8,6 @@
 算法参数变化时 :data:`SIGNALS_SCHEMA` 加一使旧缓存失效。
 """
 
-from __future__ import annotations
-
 import asyncio
 import bisect
 import logging
@@ -181,7 +179,7 @@ async def detect_signals(video_path: Path, frame_times: Sequence[float]) -> Vide
         )
     )
     args = [
-        ffmpeg_executable(),
+        await asyncio.to_thread(ffmpeg_executable),
         "-hide_banner",
         "-nostdin",
         "-nostats",

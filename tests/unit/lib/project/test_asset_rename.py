@@ -5,14 +5,13 @@
 DataValidator 引用扫描范围内，须直接断言改写结果，不能只看校验无新增 error。
 """
 
-from __future__ import annotations
-
 import unicodedata
 from pathlib import Path
 from typing import Any
 
 from arcreel_market_core.validation_messages import ValidationMessage
 from lib.infra.validation_messages import ValidationResult
+from lib.project.asset_operations import _rename_agnostic_errors
 from lib.project.asset_rename import (
     owns_named_file,
     removed_owned_original_images,
@@ -21,7 +20,6 @@ from lib.project.asset_rename import (
     rewrite_payload_references,
 )
 from lib.project.asset_types import ASSET_SPECS
-from lib.project.project_manager import _rename_agnostic_errors
 from tests.asset_rename_scripts import ad_script, drama_script, make_reference_script, narration_script
 
 

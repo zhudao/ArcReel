@@ -1,7 +1,5 @@
 """普通文本模型使用侧推理强度解析、保存校验与文本试跑高价值集成测试（Issue #4248）。"""
 
-from __future__ import annotations
-
 import json
 from collections.abc import AsyncIterator
 
@@ -20,9 +18,9 @@ from lib.db import get_async_session
 from lib.db.repositories.custom_provider_repo import CustomProviderRepository
 from lib.project.project_manager import ProjectManager
 from lib.video_runtime.text import TextRuntime, inspect_text_model_capabilities, run_text_model_test
-from server.error_handlers import register_error_handlers
-from server.routers import projects as projects_router
-from server.routers import system_config as system_config_router
+from server.http.error_handlers import register_error_handlers
+from server.routers.projects import projects as projects_router
+from server.routers.system import system_config as system_config_router
 from tests.fakes import bind_session_factory, use_project_manager
 from tests.http_capture import capture_http
 
@@ -66,7 +64,10 @@ async def api_client(db_factory, monkeypatch: pytest.MonkeyPatch) -> AsyncIterat
         async with db_factory() as session:
             yield session
 
+    from server.http.auth import CurrentUserInfo, get_current_user
+
     test_app.dependency_overrides[get_async_session] = _override_session
+    test_app.dependency_overrides[get_current_user] = lambda: CurrentUserInfo(id="default", sub="creator", role="admin")
     transport = httpx2.ASGITransport(app=test_app)
     async with httpx2.AsyncClient(transport=transport, base_url="http://testserver") as client:
         yield client

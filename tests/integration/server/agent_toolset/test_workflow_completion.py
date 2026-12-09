@@ -3,13 +3,11 @@
 提交完成事实的服务函数与线程卸载经 handler 的关键字参数注入替身；请求校验走两宿主共用的声明入口。
 """
 
-from __future__ import annotations
-
 from pathlib import Path
 
 from lib.project.project_manager import ProjectManager
 from server.agent_toolset.workflow_completion import COMPLETE_SCRIPT_PLAN_REBUILD
-from server.tool_runtime import CompleteScriptPlanRebuildResult
+from server.services.episodes.script_editing import CompleteScriptPlanRebuildResult
 from tests.factories import register_project_sources
 from tests.integration.server.agent_tool_support import ToolHarness, run_declared_tool
 

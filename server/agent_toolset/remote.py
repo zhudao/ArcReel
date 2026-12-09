@@ -6,8 +6,6 @@ schema 头部追加必填 ``project``，每次调用显式定位项目；任何�
 与内嵌宿主相同。
 """
 
-from __future__ import annotations
-
 import asyncio
 from collections.abc import Awaitable, Callable, Iterable
 from copy import deepcopy
@@ -33,7 +31,7 @@ from server.agent_toolset.declaration import (
     tool_description,
 )
 from server.agent_toolset.envelope import encode_outcome
-from server.tool_runtime import CallerContext, ProjectScope, Services, ToolOutcome, ToolProblem
+from server.services.runtime import CallerContext, ProjectScope, Services, ToolOutcome, ToolProblem
 
 PROJECT_PROPERTY: dict[str, Any] = {
     "type": "string",

@@ -12,8 +12,6 @@
 除 :func:`is_project_dir` 与 :func:`list_project_dirs` 外零 I/O：只派生路径，不检查存在、不建目录。
 """
 
-from __future__ import annotations
-
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -91,11 +89,6 @@ class DataRootLayout:
     def sqlite_db_path(self) -> Path:
         """未设置 ``DATABASE_URL`` 时的默认 SQLite 主文件；``-wal`` / ``-shm`` 与之同目录同前缀。"""
         return self.root / "arcreel.db"
-
-    @property
-    def system_config_json_path(self) -> Path:
-        """旧版系统配置文件，只作一次性导入源。"""
-        return self.root / ".system_config.json"
 
     @property
     def log_dir(self) -> Path:

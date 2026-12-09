@@ -3,12 +3,10 @@
 只断言对外行为：账本状态、文件去向、二段确认出口与错误路径。
 """
 
-from __future__ import annotations
-
 import json
 import shutil
-import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -44,7 +42,7 @@ def _write_project(
     project_dir = tmp_path / "projects" / "demo-proj"
     (project_dir / "source").mkdir(parents=True)
     project = {
-        "schema_version": 3,
+        "schema_version": 22,
         "title": "测试项目",
         "content_mode": "narration",
         "generation_mode": "storyboard",
@@ -136,7 +134,7 @@ def test_full_reset_succeeds_with_an_unreadable_artifact_manifest_and_leaves_it_
     project_dir = _write_project(
         tmp_path,
         episodes=[_entry(1, source_range={"source_file": "source/novel.txt", "start": 0, "end": 10})],
-        extra={"schema_version": 8},
+        extra={"schema_version": 22},
     )
     derived = project_dir / "source" / "episode_1.txt"
     derived.write_text(SOURCE[:10], encoding="utf-8")
@@ -264,25 +262,44 @@ def test_conflict_when_new_consumed_episode_appears_during_commit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """锁内复扫发现确认清单之外的新消费集时拒绝提交、账本不被改动：这是防止「确认时看到的
-    清单」与「实际提交时的账本状态」不一致的关键安全网，用 monkeypatch 模拟该竞态窗口。"""
-    episode_reset_module = sys.modules["lib.episode.episode_reset"]
-    project_dir = _write_project(tmp_path)
+    清单」与「实际提交时的账本状态」不一致的关键安全网，在锁内重读 project.json 时并发写入
+    scripts/episode_1.json 模拟该竞态窗口。"""
+    import builtins
+
+    project_dir = _write_project(
+        tmp_path,
+        episodes=[
+            {
+                "episode": 1,
+                "title": "第 1 集",
+                "script_file": "scripts/episode_1.json",
+                "source_origin": "whole_source",
+                "source_range": {"source_file": "source/novel.txt", "start": 0, "end": 10},
+                "ledger_status": "planned",
+            }
+        ],
+    )
+    project_file = project_dir / "project.json"
     before = _load_project(project_dir)
-    original_scan = episode_reset_module._scan
-    calls = {"n": 0}
+    real_open = builtins.open
+    project_reads = 0
 
-    def _fake_scan(pd: Path, project: dict, *, retained: frozenset[int] = frozenset()):
-        calls["n"] += 1
-        result = original_scan(pd, project, retained=retained)
-        if calls["n"] == 2:
-            result.consumed.append(1)
-        return result
+    def _open_with_concurrent_script(file: Any, mode: str = "r", *args: Any, **kwargs: Any):
+        nonlocal project_reads
+        if Path(str(file)) == project_file and "r" in mode:
+            project_reads += 1
+            if project_reads == 2:
+                script_file = project_dir / "scripts" / "episode_1.json"
+                script_file.parent.mkdir(parents=True, exist_ok=True)
+                script_file.write_text("{}", encoding="utf-8")
+        return real_open(file, mode, *args, **kwargs)
 
-    monkeypatch.setattr(episode_reset_module, "_scan", _fake_scan)
+    monkeypatch.setattr(builtins, "open", _open_with_concurrent_script)
 
     with pytest.raises(EpisodeResetConflictError):
         reset_episode_planning(project_dir)
 
+    assert project_reads >= 2
     assert _load_project(project_dir) == before
 
 
@@ -521,7 +538,7 @@ def test_archive_path_increments_past_dangling_symlink_collision(tmp_path: Path)
 
 
 def test_discover_episode_files_ignores_padded_aliases(tmp_path: Path) -> None:
-    """正常业务只识别规范文件名 source/episode_N.txt，忽略补零别名（ADR 0131）。"""
+    """正常业务只识别规范文件名 source/episode_N.txt，忽略补零别名（ADR 0138）。"""
     project_dir = _write_project(tmp_path)
     valid = project_dir / "source" / "episode_1.txt"
     valid.write_text(SOURCE[:10], encoding="utf-8")
@@ -606,7 +623,7 @@ def test_orphan_draft_dir_requires_confirmation(tmp_path: Path) -> None:
 
 
 def test_reset_only_processes_canonical_episode_files_and_preserves_unproven_bytes(tmp_path: Path) -> None:
-    """重置只按规范路径 source/episode_N.txt 逐文件核验：字节匹配切片的删除，不匹配的留底（ADR 0125、0131）。"""
+    """重置只按规范路径 source/episode_N.txt 逐文件核验：字节匹配切片的删除，不匹配的留底（ADR 0125、0138）。"""
     project_dir = _write_project(
         tmp_path,
         episodes=[
@@ -1187,7 +1204,7 @@ def test_partial_reset_keeps_every_artifact_claim(tmp_path: Path) -> None:
                 status="consumed",
             ),
         ],
-        extra={"schema_version": 8},
+        extra={"schema_version": 22},
     )
     (project_dir / "source" / "episode_1.txt").write_text(SOURCE[:10], encoding="utf-8")
     (project_dir / "source" / "episode_2.txt").write_text(SOURCE[10:20], encoding="utf-8")
@@ -1251,7 +1268,7 @@ def test_a_failed_file_step_restores_reset_project_and_claims_exactly(
                 status="consumed",
             )
         ],
-        extra={"schema_version": 8},
+        extra={"schema_version": 22},
     )
     derived = project_dir / "source" / "episode_1.txt"
     derived.write_text(SOURCE[:10], encoding="utf-8")
@@ -1297,7 +1314,7 @@ def test_a_failed_file_step_restores_symlinked_episode_entry_without_touching_ta
                 status="consumed",
             )
         ],
-        extra={"schema_version": 8},
+        extra={"schema_version": 22},
     )
     outside = tmp_path / "outside.txt"
     outside.write_bytes(b"outside")

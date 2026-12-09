@@ -1,11 +1,7 @@
 """server.services.tasks.reference_video_tasks 测试共享的替身与 helper。"""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
-
-from lib.project.project_migrations.runner import migrate_project_dir
 
 
 def load_project_and_unit(proj_dir: Path, unit_id: str) -> tuple[dict, dict]:
@@ -94,22 +90,17 @@ def register_asset_sheet(proj_dir: Path, asset_type: str, name: str, relative_pa
 
 
 def _activate_project_manifest(proj_dir: Path, *, register_script: bool = True) -> None:
-    """Activate the fixture through the production v7 -> v8 boundary, then finish the chain."""
+    """Activate the fixture at current schema version and optionally register the episode script."""
 
-    from lib.artifacts.artifact_activation import activate_artifact_target_state
     from lib.artifacts.artifact_manifest import (
         ArtifactBasis,
         ArtifactKey,
         ArtifactManifest,
         ProjectArtifactManifestAdapter,
     )
+    from tests.factories import activate_project_manifest
 
-    project_path = proj_dir / "project.json"
-    project = json.loads(project_path.read_text(encoding="utf-8"))
-    project["schema_version"] = 7
-    project_path.write_text(json.dumps(project, ensure_ascii=False), encoding="utf-8")
-    assert activate_artifact_target_state(proj_dir, bump_schema=True) is True
-    migrate_project_dir(proj_dir)
+    activate_project_manifest(proj_dir)
     if register_script:
         ArtifactManifest(ProjectArtifactManifestAdapter(proj_dir)).register(
             ArtifactKey.episode_script(1),

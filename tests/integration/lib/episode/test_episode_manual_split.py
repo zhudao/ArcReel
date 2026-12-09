@@ -1,7 +1,5 @@
 """手工切分的服务命令：在真实的临时项目目录上只经公开命令验证账本、集文件与确认出口。"""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 
@@ -58,7 +56,7 @@ def _project_dir(tmp_path: Path, episodes: list[dict], **fields) -> Path:
     (project_dir / "source" / "a.txt").write_text(A, encoding="utf-8")
     (project_dir / "source" / "b.txt").write_text(B, encoding="utf-8")
     project = {
-        "schema_version": 3,
+        "schema_version": 22,
         "title": "测试项目",
         "content_mode": "narration",
         "generation_mode": "storyboard",

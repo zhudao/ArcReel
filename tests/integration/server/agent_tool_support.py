@@ -1,7 +1,5 @@
 """Agent 工具测试共享的装配、替身与 helper；``fake_ctx`` 等 fixture 在 ``tests/integration/server/conftest.py``。"""
 
-from __future__ import annotations
-
 import json
 from dataclasses import replace
 from functools import partial
@@ -22,15 +20,15 @@ from server.agent_toolset.declaration import ToolDeclaration, invoke_declaration
 from server.agent_toolset.envelope import json_value
 from server.agent_toolset.toolset import AGENT_TOOLSET
 from server.services.project import workflow_planner
-from server.tool_runtime import (
+from server.services.runtime import (
     BatchWaiter,
     CallerContext,
     ProjectScope,
     Services,
-    TextGenerationResult,
     ToolOutcome,
     ToolProblem,
 )
+from server.text_generation import TextGenerationResult
 from tests.factories import make_video_request_facts
 from tests.fakes import FakeConfigResolver, use_text_generator
 

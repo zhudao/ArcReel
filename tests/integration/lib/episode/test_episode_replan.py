@@ -1,7 +1,5 @@
 """重新规划：在真实的临时项目目录上只经公开命令验证候选的生成、采纳与放弃。"""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 
@@ -63,7 +61,7 @@ def _project_dir(tmp_path: Path, episodes: list[dict], **fields) -> Path:
     (project_dir / "source").mkdir(parents=True)
     (project_dir / "source" / "novel.txt").write_text(SOURCE, encoding="utf-8")
     project = {
-        "schema_version": 3,
+        "schema_version": 22,
         "title": "测试项目",
         "content_mode": "narration",
         "generation_mode": "storyboard",

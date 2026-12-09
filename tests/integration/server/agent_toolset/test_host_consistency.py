@@ -6,8 +6,6 @@
 领域行为在 handler 的 ``ToolOutcome`` 层测，这里的 fake handler 只用于观察 adapter 是否原样透传。
 """
 
-from __future__ import annotations
-
 import base64
 import json
 import shutil
@@ -66,24 +64,16 @@ from server.agent_toolset.toolset import (
     SESSION_DENIED_UNSCOPED_TOOL_IDS,
 )
 from server.agent_toolset.video_review import INSPECT_VIDEO_UNITS
-from server.remote_mcp import build_remote_mcp_server
-from server.services.project.workflow_planner import WorkflowPlanner
-from server.session_mcp import (
+from server.mcp.remote_mcp import build_remote_mcp_server
+from server.mcp.session_mcp import (
     _CURRENT_SESSION_GRANT,
     _SESSION_ASYNC_TASK_NOTE,
     SessionMCPTokenGrant,
     build_session_mcp_server,
 )
-from server.tool_runtime import (
-    CallerContext,
-    GenerationBatchToolRequest,
-    ProjectScope,
-    Services,
-    ToolOutcome,
-    ToolProblem,
-    ToolRequest,
-    get_generation_batch,
-)
+from server.services.media.batch_submission import GenerationBatchToolRequest, get_generation_batch
+from server.services.project.workflow_planner import WorkflowPlanner
+from server.services.runtime import CallerContext, ProjectScope, Services, ToolOutcome, ToolProblem, ToolRequest
 from tests.factories import install_current_video, make_test_clip
 
 pytestmark = pytest.mark.usefixtures("bound_db_factory")

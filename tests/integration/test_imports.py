@@ -6,8 +6,6 @@
 同进程遍历有其盲区，:func:`test_module_imports_first_in_fresh_process` 补上，理由见该函数。
 """
 
-from __future__ import annotations
-
 import importlib
 import subprocess
 import sys
@@ -71,8 +69,8 @@ MODULES = [
     "server",
     "server.agent_runtime",
     "server.app",
-    "server.auth",
-    "server.dependencies",
+    "server.http.auth",
+    "server.http.dependencies",
     "server.routers",
     "server.services",
     "server.services.tasks.formal_image_commit",
