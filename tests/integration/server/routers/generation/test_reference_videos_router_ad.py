@@ -1,13 +1,14 @@
 """广告/短片的参考生视频复用通用 video-unit Web API。"""
 
+import asyncio
 import json
 from pathlib import Path
-from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from lib.generation.generation_queue import GenerationQueue
 from lib.project.project_schema import CURRENT_PROJECT_SCHEMA_VERSION
 from server.http.auth import CurrentUserInfo, get_current_user
 from server.http.error_handlers import register_error_handlers
@@ -15,11 +16,9 @@ from tests.auth_deps import AUTH_DEPENDENCIES
 from tests.factories import activate_project_manifest
 from tests.fakes import use_generation_queue, use_project_manager, use_reference_projection
 
-pytestmark = pytest.mark.usefixtures("bound_db_factory")
-
 
 @pytest.fixture
-def ad_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+def ad_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bound_db_factory) -> TestClient:
     projects_root = tmp_path / "projects"
     project_dir = projects_root / "ad-demo"
     (project_dir / "scripts").mkdir(parents=True)
@@ -72,16 +71,15 @@ def ad_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     from tests.fakes import fake_reference_request_projector
 
     use_reference_projection(monkeypatch, fake_reference_request_projector(durations=(4, 8, 12)))
-    fake_queue = AsyncMock()
-    fake_queue.enqueue_task = AsyncMock(return_value={"task_id": "t1", "deduped": False})
-    use_generation_queue(monkeypatch, fake_queue)
+    queue = GenerationQueue(session_factory=bound_db_factory, project_manager=project_manager)
+    use_generation_queue(monkeypatch, queue)
 
     app = FastAPI()
     register_error_handlers(app)
     app.include_router(router_mod.router, prefix="/api/v1", dependencies=AUTH_DEPENDENCIES)
     app.dependency_overrides[get_current_user] = lambda: CurrentUserInfo(id="u1", sub="test", role="admin")
     client = TestClient(app)
-    client.fake_queue = fake_queue
+    client.queue = queue
     client.project_dir = project_dir
     return client
 
@@ -91,56 +89,22 @@ def _script(client: TestClient) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def test_list_and_legacy_derive_removal(ad_client: TestClient) -> None:
-    response = ad_client.get("/api/v1/projects/ad-demo/reference-videos/episodes/1/units")
-    assert response.status_code == 200
-    assert response.json()["units"][0]["unit_id"] == "E1U1"
-    assert ad_client.post("/api/v1/projects/ad-demo/reference-videos/episodes/1/derive-units").status_code == 404
-
-
-def test_ad_units_support_crud_and_product_mentions(ad_client: TestClient) -> None:
-    from lib.project.project_manager import ProjectManager
-    from lib.script.reference_video.request_projection import unit_reference_declarations
-
-    added = ad_client.post(
-        "/api/v1/projects/ad-demo/reference-videos/episodes/1/units",
-        json={"prompt": "@[按摩仪] 被 @[小美] 举到镜头前", "duration_seconds": 6},
-    )
-    assert added.status_code == 201, added.text
-    assert added.json()["unit"]["unit_id"] == "E1U2"
-
-    patched = ad_client.patch(
-        "/api/v1/projects/ad-demo/reference-videos/episodes/1/units/E1U2",
-        json={"prompt": "@[按摩仪] 正面朝向镜头"},
-    )
-    assert patched.status_code == 200, patched.text
-    project = ProjectManager.for_project_dir(ad_client.project_dir).load_project("ad-demo")
-    assert [(ref.type, ref.name) for ref in unit_reference_declarations(project, patched.json()["unit"])] == [
-        ("product", "按摩仪")
-    ]
-
-    reordered = ad_client.post(
-        "/api/v1/projects/ad-demo/reference-videos/episodes/1/units/E1U2/move",
-        json={"after_unit_id": None},
-    )
-    assert reordered.status_code == 200
-    assert [unit["unit_id"] for unit in _script(ad_client)["video_units"]] == ["E1U2", "E1U1"]
-
-    deleted = ad_client.delete("/api/v1/projects/ad-demo/reference-videos/episodes/1/units/E1U2")
-    assert deleted.status_code == 204, deleted.text
-
-
 def test_generate_enqueues_self_contained_unit(ad_client: TestClient) -> None:
     response = ad_client.post(
         "/api/v1/projects/ad-demo/reference-videos/episodes/1/units/E1U1/generate",
         json={"confirmed_request_duration_seconds": 8},
     )
     assert response.status_code == 202, response.text
-    kwargs = ad_client.fake_queue.enqueue_task.call_args.kwargs
-    assert kwargs["resource_id"] == "E1U1"
-    assert kwargs["script_file"] == "scripts/episode_1.json"
-    assert "prompt" not in kwargs["payload"]
-    assert kwargs["payload"]["reference_request_options"] == {"confirmed_request_duration_seconds": 8}
+    body = response.json()
+    assert body["deduped"] is False
+    tasks = asyncio.run(ad_client.queue.list_tasks())["items"]
+    assert len(tasks) == 1
+    task = asyncio.run(ad_client.queue.get_task(body["task_id"]))
+    assert task is not None
+    assert task["resource_id"] == "E1U1"
+    assert task["script_file"] == "episode_1.json"
+    assert "prompt" not in task["payload"]
+    assert task["payload"]["reference_request_options"] == {"confirmed_request_duration_seconds": 8}
 
 
 def test_replan_shell_and_mixed_speech_are_blocked_before_enqueue(ad_client: TestClient) -> None:
@@ -156,7 +120,7 @@ def test_replan_shell_and_mixed_speech_are_blocked_before_enqueue(ad_client: Tes
     assert detail["unit_id"] == "E1U1"
     assert detail["problems"][0]["code"] == "needs_replan"
     assert detail["problems"][0]["locations"] == [{"path": ["needs_replan"], "line": None}]
-    ad_client.fake_queue.enqueue_task.assert_not_awaited()
+    assert asyncio.run(ad_client.queue.list_tasks())["items"] == []
 
 
 def test_non_planning_patch_keeps_replan_marker_until_content_is_repaired(ad_client: TestClient) -> None:

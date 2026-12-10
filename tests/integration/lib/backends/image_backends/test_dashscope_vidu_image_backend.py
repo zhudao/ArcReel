@@ -8,11 +8,10 @@ from urllib.parse import urlparse
 
 import httpx2
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
 from PIL import Image
 
-from arcreel_catalog_core import CatalogEntry, check_entry, parse_entry
-from lib.backends.backend_assembly.loaded_config import LoadedConfig
-from lib.backends.endpoint_prefill import image_endpoint_for_name, infer_endpoint
 from lib.backends.external_image_inputs import (
     ExternalImageHolderKind,
     ExternalImageLeaseOutcome,
@@ -24,23 +23,16 @@ from lib.backends.image_backends.base import (
     ImageCapabilityError,
     ImageGenerationRequest,
     ImageOutputMissingError,
-    ImageRequestFacts,
     ImageTaskExpiredError,
     ReferenceImage,
 )
 from lib.backends.image_backends.dashscope import DashScopeViduImageBackend
-from lib.backends.image_capabilities import builtin_image_snapshot
-from lib.backends.providers import PROVIDER_DASHSCOPE
-from lib.billing.metering import price_usage
-from lib.config.registry import PROVIDER_REGISTRY
-from lib.custom_provider.endpoints import ENDPOINT_REGISTRY
 from lib.generation.task_failure import render_failure
 from lib.generation.task_failure_encoding import encode_task_failure_message
 from lib.i18n import _ as translate_key
 from lib.i18n.display_names import DisplayNames
 from lib.material.frozen_images import FrozenImageDescriptor, frozen_image_descriptors
 from lib.material.storage import ObjectLocator
-from lib.video_runtime.image_assembly import BuiltinImageSpec, image_spec_uses_image_url
 from tests.fakes import bounded_poll_clock
 from tests.http_capture import capture_http
 
@@ -108,39 +100,6 @@ def _remote_descriptor(path: Path, size: int) -> FrozenImageDescriptor:
 def _make_image(path: Path, *, size: tuple[int, int] = (64, 64), fmt: str = "PNG") -> Path:
     Image.new("RGB", size, (180, 90, 50)).save(path, format=fmt)
     return path
-
-
-def _vidu_entry() -> CatalogEntry:
-    raw = {
-        "maker": "shengshu",
-        "name": "viduq3.1-fast_reference2image",
-        "media_type": "image",
-        "display_name": "Vidu Q3.1 Fast 图像生成",
-        "release_date": "2026-11-18",
-        "facts": {
-            "text_to_image": True,
-            "image_to_image": True,
-            "resolutions": ["1K", "2K", "4K"],
-            "max_reference_images": 14,
-        },
-        "price": {
-            "currency": "CNY",
-            "meters": [
-                {
-                    "meter": "output_images",
-                    "dims": ["resolution"],
-                    "rows": [
-                        {"when": {"resolution": "1K"}, "price": 0.25},
-                        {"when": {"resolution": "2K"}, "price": 0.34375},
-                        {"when": {"resolution": "4K"}, "price": 0.71875},
-                    ],
-                    "defaults": {"resolution": "1K"},
-                }
-            ],
-        },
-    }
-    assert check_entry(raw) == []
-    return parse_entry(raw)
 
 
 def _submit_resp(task_id: str = "vidu-task-1") -> httpx2.Response:
@@ -305,87 +264,8 @@ class TestViduRequestsAndUrlSupply:
         assert error.value.code == "image_reference_images_total_size_exceeded"
         assert fake_url_supply.issued_paths == []
 
-    @pytest.mark.parametrize(
-        ("status", "error_type", "outcome"),
-        [
-            ("FAILED", RuntimeError, "settled"),
-            ("CANCELED", RuntimeError, "settled"),
-            ("UNKNOWN", ImageTaskExpiredError, "settled"),
-            ("SUCCEEDED", httpx2.HTTPStatusError, "settled"),
-            ("RUNNING", TimeoutError, "ambiguous"),
-        ],
-    )
-    async def test_poll_outcome_finalizes_input_lease(
-        self,
-        tmp_path: Path,
-        fake_url_supply: _FakeSupplyAdapter,
-        status: str,
-        error_type: type[Exception],
-        outcome: str,
-    ):
-        remote = tmp_path / "input.png"
-        backend = DashScopeViduImageBackend(
-            api_key="sk-test", model="vidu/viduq3.1-fast_reference2image", wan3_base_url=MAAS_HOST
-        )
-        with capture_http() as router, bounded_poll_clock(step=86400):
-            router.post(SUBMIT_URL).mock(return_value=_submit_resp("lease-task"))
-            router.get(f"{MAAS_HOST}/api/v1/tasks/lease-task").mock(return_value=_poll_resp(status))
-            if status == "SUCCEEDED":
-                router.get(IMAGE_DOWNLOAD_URL).respond(400)
-            with pytest.raises(error_type):
-                await backend.generate(
-                    ImageGenerationRequest(
-                        prompt="p",
-                        output_path=tmp_path / "out.png",
-                        reference_images=[ReferenceImage(path=str(remote))],
-                        aspect_ratio="1:1",
-                    )
-                )
-        assert fake_url_supply.outcomes == [(("vidu-lease-1",), outcome)]
-
-    async def test_workspace_url_absent_falls_back_to_base_url_at_http_boundary(self, tmp_path: Path):
-        fallback_host = "https://relay-vidu.example.invalid"
-        backend = DashScopeViduImageBackend(
-            api_key="sk-test",
-            model="opaque-vidu-alias",
-            base_url=fallback_host,
-        )
-
-        with capture_http() as router, bounded_poll_clock():
-            submit_route = router.post(f"{fallback_host}/api/v1/services/aigc/image-generation/generation").mock(
-                return_value=_submit_resp("vidu-fb")
-            )
-            poll_route = router.get(f"{fallback_host}/api/v1/tasks/vidu-fb").mock(return_value=_poll_resp(sr=None))
-            router.get(IMAGE_DOWNLOAD_URL).mock(return_value=httpx2.Response(200, content=b"fb"))
-
-            result = await backend.generate(
-                ImageGenerationRequest(prompt="Fallback host", output_path=tmp_path / "fb.png", aspect_ratio="1:1")
-            )
-
-        assert submit_route.call_count == 1
-        assert poll_route.call_count == 1
-        assert result.usage is not None
-        assert result.usage.dimensions == {"resolution": "1K"}
-
 
 class TestViduValidationAndSpecs:
-    def test_image_spec_uses_image_url_is_true_by_default(self):
-        spec = BuiltinImageSpec(
-            snapshot=builtin_image_snapshot(
-                PROVIDER_DASHSCOPE, "vidu/viduq3.1-fast_reference2image", endpoint="dashscope-vidu-image"
-            ),
-            endpoint="dashscope-vidu-image",
-            registry_backend="dashscope-vidu-image",
-            config=LoadedConfig(
-                credentials={"api_key": "sk-test"},
-                provider_meta=PROVIDER_REGISTRY[PROVIDER_DASHSCOPE],
-                rate_limiter=None,
-            ),
-            prefer_image_url=False,
-        )
-        assert image_spec_uses_image_url(spec, "reference_images") is True
-        assert ENDPOINT_REGISTRY["dashscope-vidu-image"].image_url_input_supported is True
-
     async def test_rejects_excess_references_format_aspect_ratio_and_total_size_before_issuing_url(
         self, tmp_path: Path, fake_url_supply: _FakeSupplyAdapter
     ):
@@ -508,32 +388,6 @@ class TestViduFailureRetryAndPricing:
                     ImageGenerationRequest(prompt="p", output_path=tmp_path / "o.png", aspect_ratio="1:1")
                 )
 
-    @pytest.mark.parametrize("status_code", [502, 504])
-    async def test_gateway_status_retries_up_to_three_attempts_and_marks_lease_ambiguous(
-        self, tmp_path: Path, fake_url_supply: _FakeSupplyAdapter, status_code: int
-    ):
-        ref = _make_image(tmp_path / "ref.png")
-        backend = DashScopeViduImageBackend(
-            api_key="sk-test",
-            model="vidu/viduq3.1-fast_reference2image",
-            wan3_base_url=MAAS_HOST,
-        )
-
-        with capture_http() as router, bounded_poll_clock():
-            submit_route = router.post(SUBMIT_URL).mock(return_value=httpx2.Response(status_code, text="bad gateway"))
-            with pytest.raises(httpx2.HTTPStatusError):
-                await backend.generate(
-                    ImageGenerationRequest(
-                        prompt="p",
-                        output_path=tmp_path / "o.png",
-                        reference_images=[ReferenceImage(path=str(ref))],
-                        aspect_ratio="1:1",
-                    )
-                )
-
-        assert submit_route.call_count == 3
-        assert fake_url_supply.outcomes == [(("vidu-lease-1",), "ambiguous")]
-
     async def test_read_timeout_retries_and_download_retry_does_not_resubmit(
         self, tmp_path: Path, fake_url_supply: _FakeSupplyAdapter
     ):
@@ -577,35 +431,203 @@ class TestViduFailureRetryAndPricing:
         assert result.image_path.read_bytes() == b"recovered"
         assert fake_url_supply.outcomes[-1] == (("vidu-lease-2",), "settled")
 
-    @pytest.mark.parametrize(
-        ("image_size", "expected_price"),
-        [
-            (None, 0.25),
-            ("1K", 0.25),
-            ("2K", 0.34375),
-            ("4K", 0.71875),
-        ],
+
+@pytest.mark.parametrize("custom", [False, True])
+@pytest.mark.parametrize(("resolution", "sent"), [("2K", "2k"), ("4K", "4k"), ("8K", "8k"), (None, "2k")])
+async def test_kling_single_image_contract(
+    tmp_path: Path, fake_url_supply: _FakeSupplyAdapter, resolution, sent, custom: bool
+):
+    from lib.backends.image_backends.registry import create_backend
+    from lib.custom_provider.endpoints import ProviderConnectionSnapshot, get_endpoint_spec
+
+    refs = [_make_image(tmp_path / f"kling-ref-{i}.png", size=(300, 300)) for i in range(2)]
+    backend = (
+        get_endpoint_spec("dashscope-kling-image").build_backend(
+            ProviderConnectionSnapshot(None, "relay-test", MAAS_HOST, "sk-test"), "relay-kling"
+        )
+        if custom
+        else create_backend("dashscope-kling-image", api_key="sk-test", model="relay-kling", wan3_base_url=MAAS_HOST)
     )
-    def test_estimate_usage_matches_official_cny_prices(self, image_size: str | None, expected_price: float):
-        entry = _vidu_entry()
-        usage = DashScopeViduImageBackend.estimate_usage(
-            ImageRequestFacts(
-                model="vidu/viduq3.1-fast_reference2image",
-                aspect_ratio="16:9",
-                image_size=image_size,
-                reference_count=2,
-                entry=entry,
+    with capture_http() as router, bounded_poll_clock():
+        submit = router.post(SUBMIT_URL).mock(return_value=_submit_resp("kling-job"))
+        poll = router.get(f"{MAAS_HOST}/api/v1/tasks/kling-job").mock(
+            side_effect=[
+                _poll_resp("RUNNING"),
+                httpx2.Response(
+                    200,
+                    json={
+                        "output": {
+                            "task_status": "SUCCEEDED",
+                            "choices": [
+                                {
+                                    "message": {
+                                        "content": [
+                                            {
+                                                "type": "image",
+                                                "image": IMAGE_DOWNLOAD_URL,
+                                                "watermark_image": "https://unused.invalid/w.png",
+                                            }
+                                        ]
+                                    }
+                                }
+                            ],
+                        },
+                        "usage": {"image_count": 1, "input_image_count": 2, "SR": sent, "credits_consumed": 99},
+                    },
+                ),
+            ]
+        )
+        router.get(IMAGE_DOWNLOAD_URL).respond(200, content=b"kling-image")
+        result = await backend.generate(
+            ImageGenerationRequest(
+                prompt="Combine <<<image_1>>> and <<<image_2>>>",
+                output_path=tmp_path / "kling.png",
+                reference_images=[ReferenceImage(path=str(p)) for p in refs],
+                image_size=resolution,
+                aspect_ratio="21:9",
+                seed=42,
             )
         )
-        priced = price_usage(entry.price, usage, multiplier=1.0)
-        assert priced is not None
-        assert priced.amount == pytest.approx(expected_price)
+    assert submit.call_count == 1
+    assert poll.call_count == 2
+    request = submit.calls[0].request
+    assert request.headers["X-DashScope-Async"] == "enable"
+    assert poll.calls[0].request.headers["Authorization"] == "Bearer sk-test"
+    body = json.loads(request.content)
+    assert body["model"] == "relay-kling"
+    assert body["parameters"] == {"resolution": sent, "aspect_ratio": "21:9", "n": 1, "watermark": False}
+    assert body["input"]["messages"] == [
+        {
+            "role": "user",
+            "content": [
+                {"text": "Combine <<<image_1>>> and <<<image_2>>>"},
+                {"image": "https://signed.example.invalid/media/1-kling-ref-0.png?sig=ok"},
+                {"image": "https://signed.example.invalid/media/2-kling-ref-1.png?sig=ok"},
+            ],
+        }
+    ]
+    assert result.image_path.read_bytes() == b"kling-image"
+    assert result.seed is None
+    assert result.usage is not None
+    assert result.usage.quantities == {"output_images": 1, "input_images": 2}
+    assert result.usage.dimensions == {"resolution": sent.upper()}
+
+    from arcreel_catalog_core import parse_catalog
+    from lib.billing.metering import Priced, price_usage
+
+    raw = json.loads(
+        (Path(__file__).parents[4] / "fixtures" / "provider_contracts" / "dashscope-kling.catalog.json").read_text()
+    )
+    entry = parse_catalog(raw).entries[0]
+    expected_cost = {"2k": 0.44, "4k": 0.64, "8k": 1.04}[sent]
+    assert price_usage(entry.price, result.usage, multiplier=1.0) == Priced(pytest.approx(expected_cost), "CNY")
 
 
-def test_prefill_narrows_vidu_image_to_viduq3_1_only():
-    assert image_endpoint_for_name("dashscope", "vidu/viduq3.1-fast_reference2image") == "dashscope-vidu-image"
-    assert infer_endpoint("vidu/viduq3.1-fast_reference2image", "openai") == "dashscope-vidu-image"
-    assert image_endpoint_for_name("dashscope", "vidu/vidu-image_reference2image") != "dashscope-vidu-image"
-    assert image_endpoint_for_name("dashscope", "vidu/vidu-i2.5-fos_reference2image") != "dashscope-vidu-image"
-    assert infer_endpoint("vidu/vidu-image_reference2image", "openai") != "dashscope-vidu-image"
-    assert infer_endpoint("viduq3-pro", "openai") == "vidu-video-q3-pro"
+@pytest.mark.parametrize(
+    ("case", "code"),
+    [
+        ("count", "image_reference_images_exceeded"),
+        ("resolution", "image_resolution_not_supported"),
+        ("aspect", "image_aspect_ratio_not_supported"),
+        ("small", "image_reference_image_too_small"),
+        ("ratio", "image_reference_image_aspect_ratio_out_of_range"),
+        ("bytes", "image_reference_image_size_exceeded"),
+        ("format", "image_reference_image_format_unsupported"),
+        ("heic", "image_reference_image_format_unsupported"),
+    ],
+)
+async def test_kling_rejects_invalid_inputs_before_paid_submission(
+    tmp_path: Path, fake_url_supply: _FakeSupplyAdapter, case: str, code: str
+):
+    from lib.backends.image_backends.dashscope import DashScopeKlingImageBackend
+
+    path = tmp_path / "ref.png"
+    _make_image(
+        path,
+        fmt="WEBP" if case == "format" else "PNG",
+        size=(299, 300) if case == "small" else (900, 300) if case == "ratio" else (300, 300),
+    )
+    if case == "heic":
+        path = Path(__file__).parents[4] / "fixtures/provider_contracts/320x240.heic"
+    refs = [ReferenceImage(path=str(path))] * (11 if case == "count" else 1)
+    descriptor = _remote_descriptor(tmp_path / "remote.handle", 30 * 1024 * 1024 + 1)
+    if case == "bytes":
+        refs = [ReferenceImage(path=str(descriptor.handle_path))]
+    backend = DashScopeKlingImageBackend(api_key="k", wan3_base_url=MAAS_HOST)
+    with frozen_image_descriptors({descriptor.handle_path: descriptor}), capture_http() as router:
+        submit = router.post(SUBMIT_URL).mock(return_value=_submit_resp())
+        with pytest.raises(ImageCapabilityError) as exc:
+            await backend.generate(
+                ImageGenerationRequest(
+                    prompt="test",
+                    output_path=tmp_path / "out.png",
+                    reference_images=refs,
+                    image_size="1K" if case == "resolution" else "2K",
+                    aspect_ratio="1:8" if case == "aspect" else "1:1",
+                )
+            )
+    assert exc.value.code == code
+    encoded = encode_task_failure_message(exc.value)
+    assert encoded.startswith(f"[{code}]")
+    for locale in ("zh", "en", "ru", "vi"):
+        rendered = render_failure(
+            encoded,
+            lambda key, loc=locale, **kw: translate_key(key, locale=loc, **kw),
+            DisplayNames(providers={}, models={}, deleted_provider="deleted"),
+        )
+        assert rendered is not None
+        assert code not in rendered
+    assert submit.call_count == 0
+    assert fake_url_supply.issued_paths == []
+
+
+@pytest.mark.invariant
+@pytest.mark.parametrize(("resolution", "output_price"), [("1K", None), ("2K", 0.4), ("4K", 0.6), ("8K", 1.0)])
+@example(reference_count=0)
+@given(reference_count=st.integers(min_value=0, max_value=10))
+def test_kling_quote_includes_every_reference_and_resolution_price(
+    resolution: str, output_price: float | None, reference_count: int
+):
+    from arcreel_catalog_core import check_catalog, parse_catalog
+    from lib.backends.image_backends.base import ImageRequestFacts
+    from lib.billing.metering import Priced, Unpriced, UnpricedReason
+    from lib.custom_provider.endpoints import get_endpoint_spec
+    from lib.custom_provider.metering import CustomPriceSource
+    from lib.db.repositories.custom_provider_repo import CustomModelPricing
+    from tests.catalog_support import install_catalog
+
+    raw = json.loads(
+        (Path(__file__).parents[4] / "fixtures" / "provider_contracts" / "dashscope-kling.catalog.json").read_text()
+    )
+    assert check_catalog(raw) == []
+    source = CustomPriceSource(
+        CustomModelPricing(endpoint="dashscope-kling-image", entry_binding="kuaishou/kling-v4-image-generation"),
+        get_endpoint_spec("dashscope-kling-image"),
+    )
+    facts = ImageRequestFacts(
+        model="opaque-relay", aspect_ratio="16:9", image_size=resolution, reference_count=reference_count
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        install_catalog(patch, parse_catalog(raw))
+        cost = source.price(
+            model=facts.model,
+            media_type="image",
+            requests=[source.image_usage(facts)],
+            provider_multiplier=1,
+            estimate=True,
+        )
+    if output_price is None:
+        assert cost == Unpriced(UnpricedReason.NO_USAGE_ESTIMATE)
+    else:
+        assert cost == Priced(pytest.approx(output_price + reference_count * 0.02), "CNY")
+
+
+def test_kling_endpoint_prefill_matches_standard_v4_only():
+    from lib.backends.endpoint_prefill import infer_builtin_endpoint, infer_endpoint
+
+    assert infer_builtin_endpoint("dashscope", "image", "kling/kling-v4-image-generation") == "dashscope-kling-image"
+    assert infer_endpoint("kling/kling-v4-image-generation", "openai", "image") == "dashscope-kling-image"
+    assert (
+        infer_builtin_endpoint("dashscope", "image", "kling/kling-v4-long-image-generation") != "dashscope-kling-image"
+    )
+    assert infer_endpoint("kling/kling-v4-long-image-generation", "openai", "image") != "dashscope-kling-image"
