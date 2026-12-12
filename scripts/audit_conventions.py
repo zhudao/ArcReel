@@ -3,17 +3,15 @@
 
 - STANDARDS-*：`docs/standards/*.md` 的 frontmatter `paths` 是规范适用路径的唯一真相源；
   `CODING_STANDARDS.md` 的索引表与 `.coderabbit.yaml` 的 `filePatterns` 都由它生成。
-- DEPENDABOT-GROUP：每个直接依赖都要落进 `.github/dependabot.yml` 中一个具名分组，
-  只命中兜底分组（`patterns: ["*"]`）说明新增依赖时漏了归组。
 - TOOL-VERSION：actionlint / zizmor 在 pre-commit 与 CI workflow 中的版本一致。
 - SUPPRESSION-REASON：行内豁免注释（`noqa`、`pyright: ignore`、`type: ignore`、`deptry: ignore`、
   `zizmor: ignore`、`eslint-disable`、knip 的 `@public`）在同一行写明理由。
 - BUNDLED-FFMPEG：产品代码不出现值恰为 `"ffmpeg"`/`"ffprobe"` 的字符串常量。ffmpeg 随包分发、不查 PATH
-  （ADR 0095），只经 `lib/infra/ffmpeg.py` 查找。
+  （ADR 0008），只经 `lib/infra/ffmpeg.py` 查找。
 - PRIVATE-IMPORT：`from <本仓模块> import _name` 不允许，被别的模块用到的符号取公开名。`from m import 公开名 as _别名`、
   gettext 的 `_`、dunder 与私有子模块不算。
 - HARD-DELETE：lib、server 与子包中每处删除文件的调用（`unlink`、`rmdir`、`rmtree`、`os.remove`，含作为回调传出的
-  删除方法）在所在语句行尾或上一行写 `# hard-delete: <类别> -- 理由`。项目数据只能经项目回收站删除（ADR 0107），
+  删除方法）在所在语句行尾或上一行写 `# hard-delete: <类别> -- 理由`。项目数据只能经项目回收站删除（ADR 0024），
   没有“项目数据”类别：这类删除改走回收站，不能靠标注放行。
 - TEST-PATCHED-NAME：tests 下不在导入时按名字绑定根 conftest 替换的模块属性（目录查询的出厂快照读取与生命周期的
   「今天」）。收集期绑定的是替换前的函数，用例会绕过 fixture 读到出厂快照或真实日期；在用例里经模块属性取用。
@@ -37,11 +35,9 @@ import shutil
 import subprocess
 import sys
 import tokenize
-import tomllib
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
-from fnmatch import fnmatchcase
 from pathlib import Path
 
 import yaml
@@ -50,7 +46,6 @@ ROOT = Path(__file__).resolve().parent.parent
 STANDARDS_DIR = Path("docs/standards")
 STANDARDS_INDEX = Path("CODING_STANDARDS.md")
 CODERABBIT_CONFIG = Path(".coderabbit.yaml")
-DEPENDABOT_CONFIG = Path(".github/dependabot.yml")
 PRE_COMMIT_CONFIG = Path(".pre-commit-config.yaml")
 CI_WORKFLOW = Path(".github/workflows/test.yml")
 
@@ -171,120 +166,6 @@ def check_generated_blocks(root: Path, standards: list[Standard], fix: bool, out
                         "与 docs/standards/*.md 的 frontmatter 不一致，运行 `uv run python scripts/audit_conventions.py --fix`",
                     )
                 )
-
-
-def _line_of(root: Path, path: Path, needle: str) -> int:
-    for n, line in enumerate((root / path).read_text(encoding="utf-8").split("\n"), 1):
-        if needle in line:
-            return n
-    return 1
-
-
-def _requirement_name(spec: str) -> str:
-    return re.split(r"[\s<>=!~;\[@]", spec, maxsplit=1)[0]
-
-
-def _is_catch_all(group: dict[str, object]) -> bool:
-    return group.get("patterns") == ["*"] and "dependency-type" not in group
-
-
-def _matches(name: str, patterns: object) -> bool:
-    return isinstance(patterns, list) and any(fnmatchcase(name.lower(), str(p).lower()) for p in patterns)
-
-
-def _named_group_for(name: str, development: bool, groups: dict[str, dict[str, object]]) -> str | None:
-    for group_name, group in groups.items():
-        if _is_catch_all(group):
-            continue
-        dep_type = group.get("dependency-type")
-        if dep_type == "development" and not development:
-            continue
-        if dep_type == "production" and development:
-            continue
-        if _matches(name, group.get("exclude-patterns")):
-            continue
-        if _matches(name, group.get("patterns")):
-            return group_name
-    return None
-
-
-def _ecosystem_groups(config: dict[str, object], ecosystem: str, directory: str) -> dict[str, dict[str, object]]:
-    updates = config.get("updates")
-    assert isinstance(updates, list)
-    for update in updates:
-        if update.get("package-ecosystem") == ecosystem and update.get("directory") == directory:
-            groups = update.get("groups") or {}
-            assert isinstance(groups, dict)
-            return groups
-    return {}
-
-
-def check_dependabot_groups(root: Path, out: list[Violation]) -> None:
-    config = yaml.safe_load((root / DEPENDABOT_CONFIG).read_text(encoding="utf-8"))
-    guidance = "只落进 `.github/dependabot.yml` 的兜底分组，把它加进语义对应的具名分组"
-
-    pyproject_path = Path("pyproject.toml")
-    pyproject = tomllib.loads((root / pyproject_path).read_text(encoding="utf-8"))
-    workspace_members = {
-        name
-        for name, source in pyproject.get("tool", {}).get("uv", {}).get("sources", {}).items()
-        if source.get("workspace")
-    }
-    member_globs = pyproject.get("tool", {}).get("uv", {}).get("workspace", {}).get("members", [])
-    pyproject_paths: list[Path] = [pyproject_path]
-    seen_pyprojects: set[Path] = {pyproject_path}
-    for pattern in (*member_globs, "packages/*"):
-        if not isinstance(pattern, str):
-            continue
-        for member_dir in sorted(root.glob(pattern)):
-            candidate = member_dir / "pyproject.toml"
-            if candidate.is_file():
-                rel_candidate = candidate.relative_to(root)
-                if rel_candidate not in seen_pyprojects:
-                    seen_pyprojects.add(rel_candidate)
-                    pyproject_paths.append(rel_candidate)
-
-    groups = _ecosystem_groups(config, "uv", "/")
-    for manifest_rel in pyproject_paths:
-        manifest_data = (
-            pyproject
-            if manifest_rel == pyproject_path
-            else tomllib.loads((root / manifest_rel).read_text(encoding="utf-8"))
-        )
-        python_deps = [(_requirement_name(s), False) for s in manifest_data.get("project", {}).get("dependencies", [])]
-        for specs in manifest_data.get("project", {}).get("optional-dependencies", {}).values():
-            python_deps += [(_requirement_name(s), False) for s in specs if isinstance(s, str)]
-        for specs in manifest_data.get("dependency-groups", {}).values():
-            python_deps += [(_requirement_name(s), True) for s in specs if isinstance(s, str)]
-        for name, development in python_deps:
-            if name in workspace_members or _named_group_for(name, development, groups):
-                continue
-            out.append(
-                Violation(
-                    "DEPENDABOT-GROUP",
-                    manifest_rel,
-                    _line_of(root, manifest_rel, f'"{name}'),
-                    f"`{name}` {guidance}",
-                )
-            )
-
-    for package_dir in ("frontend", "website"):
-        manifest_path = Path(package_dir) / "package.json"
-        manifest = json.loads((root / manifest_path).read_text(encoding="utf-8"))
-        groups = _ecosystem_groups(config, "npm", f"/{package_dir}")
-        deps = [(n, False) for n in manifest.get("dependencies", {})]
-        deps += [(n, True) for n in manifest.get("devDependencies", {})]
-        for name, development in deps:
-            if _named_group_for(name, development, groups):
-                continue
-            out.append(
-                Violation(
-                    "DEPENDABOT-GROUP",
-                    manifest_path,
-                    _line_of(root, manifest_path, f'"{name}"'),
-                    f"`{name}` {guidance}",
-                )
-            )
 
 
 def check_tool_versions(root: Path, out: list[Violation]) -> None:
@@ -472,7 +353,7 @@ def check_bundled_ffmpeg(root: Path, out: list[Violation]) -> None:
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and node.value in _FFMPEG_NAMES:
                 guidance = (
-                    f"不按名字 {node.value!r} 查找可执行文件：ffmpeg 随包分发、不查 PATH（ADR 0095），"
+                    f"不按名字 {node.value!r} 查找可执行文件：ffmpeg 随包分发、不查 PATH（ADR 0008），"
                     "调用 ffmpeg 用 lib.infra.ffmpeg 的 ffmpeg_executable()；ffprobe 不随包，媒体探测用 lib.infra.media_probe"
                 )
                 out.append(Violation("BUNDLED-FFMPEG", rel, node.lineno, guidance))
@@ -626,11 +507,11 @@ def check_hard_deletes(root: Path, out: list[Violation]) -> None:
             if tag is None:
                 guidance = (
                     f"删除文件要标注类别：在所在语句行尾或上一行写 `# hard-delete: <类别> -- 理由`，类别取 {categories}；"
-                    "项目数据的删除应进项目回收站（docs/adr/0107）"
+                    "项目数据的删除应进项目回收站（ADR 0024）"
                 )
             elif tag["category"] == "pending-trash":
                 guidance = (
-                    "`pending-trash` 已退役：项目数据只能经项目回收站删除（docs/adr/0107），"
+                    "`pending-trash` 已退役：项目数据只能经项目回收站删除（ADR 0024），"
                     "把这处删除改为移入回收站（lib/project/project_trash.py），不要用标注放行"
                 )
             elif tag["category"] not in HARD_DELETE_CATEGORIES:
@@ -1013,7 +894,6 @@ def audit(root: Path = ROOT, *, fix: bool = False) -> list[Violation]:
     out: list[Violation] = []
     standards = load_standards(root, out)
     check_generated_blocks(root, standards, fix, out)
-    check_dependabot_groups(root, out)
     check_tool_versions(root, out)
     check_suppression_reasons(root, out)
     check_bundled_ffmpeg(root, out)
