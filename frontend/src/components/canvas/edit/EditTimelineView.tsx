@@ -15,7 +15,7 @@ import type {
   EditTimelineReadout,
   EditTimelineSummary,
 } from "@/types/edit-timeline";
-import { LINK_TIME_PARAM, LINK_TIMELINE_PARAM, parseSeconds } from "@/utils/app-link";
+import { LINK_CLIP_PARAM, LINK_TIME_PARAM, LINK_TIMELINE_PARAM, parseSeconds } from "@/utils/app-link";
 import { errMsg } from "@/utils/async";
 import { formatRelativeTime, isJustNow } from "@/utils/date-format";
 import type { PreviewAspect } from "@/utils/preview-aspect";
@@ -65,11 +65,16 @@ interface EditTimelineViewProps {
 }
 
 interface LinkJump {
+  clipId: string | null;
   timelineId: string | null;
   seconds: number | null;
 }
 
 type Loaded<T> = { key: string; value: T } | { key: string; error: string };
+type TimelineReadout = { key: string; timelineId: string } & (
+  | { value: EditTimelineReadout; error?: never }
+  | { error: string; value?: EditTimelineReadout }
+);
 
 export function EditTimelineView({
   projectName,
@@ -93,21 +98,23 @@ export function EditTimelineView({
   const routeProject = useParams<{ projectName?: string }>().projectName;
   const linkForOtherProject = routeProject !== undefined && routeProject !== projectName;
   const linkTimeline = searchParams.get(LINK_TIMELINE_PARAM);
+  const linkClip = searchParams.get(LINK_CLIP_PARAM);
   const linkTime = searchParams.get(LINK_TIME_PARAM);
   const [jump, setJump] = useState<LinkJump | null>(null);
   useEffect(() => {
     if (linkForOtherProject || (linkTimeline === null && linkTime === null)) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 订阅地址栏的一次性参数：读入后清掉，再点同一条链接才能重新触发
-    setJump({ timelineId: linkTimeline || null, seconds: parseSeconds(linkTime) });
+    setJump({ timelineId: linkTimeline || null, clipId: linkTimeline ? linkClip : null, seconds: parseSeconds(linkTime) });
     setSearchParams(
       (params) => {
         params.delete(LINK_TIMELINE_PARAM);
         params.delete(LINK_TIME_PARAM);
+        params.delete(LINK_CLIP_PARAM);
         return params;
       },
       { replace: true },
     );
-  }, [linkForOtherProject, linkTimeline, linkTime, setSearchParams]);
+  }, [linkForOtherProject, linkTimeline, linkClip, linkTime, setSearchParams]);
   const handleDeleted = useCallback(() => {
     setChosenId(null);
     setRetry((n) => n + 1);
@@ -142,13 +149,13 @@ export function EditTimelineView({
   const listFresh = list?.key === listKey;
   // react-doctor-disable-next-line react-doctor/no-effect-chain -- 地址栏的定位指令与异步读到的列表齐备后才能判定目标不存在，需要提示一次，提示是副作用只能放在 effect
   useEffect(() => {
-    if (!jump || !timelines) return;
+    if (!jump || !timelines || !listFresh) return;
     if (timelines.length === 0) {
       // react-doctor-disable-next-line react-doctor/no-adjust-state-on-prop-change -- 定位指令来自地址栏、列表异步到达，两者齐备时才能判定作废
       setJump(null); // eslint-disable-line react-hooks/set-state-in-effect -- 没有剪辑时间线可定位，作废这次定位
       return;
     }
-    if (jumpTimelineId !== null && jumpTarget === null && listFresh) {
+    if (jumpTimelineId !== null && jumpTarget === null) {
       useAppStore.getState().pushToast(t("edit_view_link_timeline_missing"), "warning");
       // react-doctor-disable-next-line react-doctor/no-adjust-state-on-prop-change -- 与上面的提示同属一次性通知：目标不存在时提示一次并作废定位
       setJump(null);
@@ -168,7 +175,7 @@ export function EditTimelineView({
   const selected = timelines?.find((item) => item.id === selectedId);
 
   const readoutKey = `${listKey}::${selectedId ?? ""}`;
-  const [readout, setReadout] = useState<(Loaded<EditTimelineReadout> & { timelineId: string }) | null>(null);
+  const [readout, setReadout] = useState<TimelineReadout | null>(null);
   useEffect(() => {
     if (!selectedId) return;
     const controller = new AbortController();
@@ -178,11 +185,12 @@ export function EditTimelineView({
       })
       .catch((cause: unknown) => {
         if (controller.signal.aborted) return;
-        setReadout((previous) =>
-          previous?.timelineId === selectedId && "value" in previous
-            ? previous
-            : { key: readoutKey, timelineId: selectedId, error: errMsg(cause) },
-        );
+        setReadout((previous) => ({
+          key: readoutKey,
+          timelineId: selectedId,
+          error: errMsg(cause),
+          value: previous?.timelineId === selectedId ? previous.value : undefined,
+        }));
       });
     return () => controller.abort();
   }, [projectName, readoutKey, selectedId]);
@@ -210,6 +218,9 @@ export function EditTimelineView({
   }
 
   const current = readout?.timelineId === selected.id ? readout : null;
+  // 后台刷新失败不打断预览。只有待定位的链接依赖这次读取时才提示重试。
+  const currentJump =
+    current?.key === readoutKey && jump && (jump.timelineId === null || jump.timelineId === selected.id) ? jump : null;
   const tabId = (timelineId: string) => `${tabIdPrefix}-tab-${timelineId}`;
   const panelId = `${tabIdPrefix}-panel`;
   const choose = (timelineId: string) => {
@@ -246,7 +257,7 @@ export function EditTimelineView({
         {renderActions?.({
           timelineId: selected.id,
           timelineName: selected.name,
-          issues: current && "value" in current ? current.value.issues : null,
+          issues: current?.value?.issues ?? null,
           showIssues,
         })}
       </div>
@@ -257,7 +268,10 @@ export function EditTimelineView({
         aria-labelledby={tabId(selected.id)}
         className="dark flex min-h-0 flex-1 flex-col bg-background px-4 pb-4 text-foreground edit-short:pb-2"
       >
-        {current && "value" in current ? (
+        {currentJump && current?.value && current.error !== undefined && (
+          <LoadFailed message={current.error} onRetry={reload} inline />
+        )}
+        {current?.value ? (
           <TimelinePreview
             key={selected.id}
             projectName={projectName}
@@ -266,10 +280,10 @@ export function EditTimelineView({
             script={script}
             aspect={aspect}
             ttsNarration={ttsNarration}
-            seekRequest={jump && (jump.timelineId === null || jump.timelineId === selected.id) ? jump : null}
+            seekRequest={current.error === undefined ? currentJump : null}
             onSeekHandled={handleJumpApplied}
           />
-        ) : current && "error" in current ? (
+        ) : current?.error !== undefined ? (
           <LoadFailed message={current.error} onRetry={reload} />
         ) : (
           <Centered>{t("edit_view_loading")}</Centered>
@@ -351,14 +365,17 @@ function TimelinePreview({
   const { seek } = playback;
   useEffect(() => {
     if (!seekRequest) return;
-    if (seekRequest.seconds !== null) {
-      seek(seekRequest.seconds);
-      const location = locate(plan, seekRequest.seconds);
+    const clip = seekRequest.clipId ? readout.clips.find((item) => item.id === seekRequest.clipId) : null;
+    const seconds = seekRequest.clipId ? clip?.start : seekRequest.seconds;
+    if (seconds != null) {
+      seek(seconds);
+      const location = locate(plan, seconds);
+      const selected = clip?.id ?? (location && plan.segments[location.index].clipId);
       // eslint-disable-next-line react-hooks/set-state-in-effect -- 一次性的链接定位：移动播放头的同时选中对应片段
-      if (location) setSelectedClipId(plan.segments[location.index].clipId);
+      if (selected) setSelectedClipId(selected);
     }
     onSeekHandled();
-  }, [seekRequest, seek, plan, onSeekHandled]);
+  }, [seekRequest, seek, plan, readout.clips, onSeekHandled]);
 
   const trimIgnored = useMemo(() => issueClipIds(readout, "trim_ignored"), [readout]);
   const unused = useMemo(() => unusedUnitIds(readout), [readout]);
@@ -434,16 +451,17 @@ function Centered({ children }: { children: ReactNode }) {
   );
 }
 
-function LoadFailed({ message, onRetry }: { message: string; onRetry: () => void }) {
+function LoadFailed({ message, onRetry, inline = false }: { message: string; onRetry: () => void; inline?: boolean }) {
   const { t } = useTranslation("dashboard");
-  return (
-    <Centered>
-      <p role="alert" className="text-destructive">
+  const content = (
+    <>
+      <p role="alert" className={inline ? "min-w-0 truncate text-destructive" : "text-destructive"}>
         {t("edit_view_load_failed", { message })}
       </p>
       <Button variant="outline" size="sm" onClick={onRetry}>
         {t("edit_view_retry")}
       </Button>
-    </Centered>
+    </>
   );
+  return inline ? <div className="flex items-center gap-2 py-1 text-sm">{content}</div> : <Centered>{content}</Centered>;
 }

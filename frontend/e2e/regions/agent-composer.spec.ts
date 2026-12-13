@@ -115,6 +115,7 @@ const QUEUED_MESSAGES = Array.from({ length: 20 }, (_, index) => ({
   ],
   timestamp: "2026-01-01T07:59:00.000Z",
   state: "queued",
+  revision: 0,
 }));
 
 function buildQueueStream(withQuestion = false): string {
@@ -293,7 +294,7 @@ defineRegionScenarios("Agent 输入区", [
       await withPanelWidth(page, 320, queueReady);
       const panel = agentPanel(page);
       const label = "权限模式：每次审批";
-      const mode = panel.getByRole("combobox", { name: label });
+      const mode = panel.getByRole("button", { name: label });
       await expect(mode).toBeDisabled();
       await expect(mode).toHaveAttribute("title", label);
       await expect(mode).toBeInViewport({ ratio: 1 });
@@ -305,12 +306,11 @@ defineRegionScenarios("Agent 输入区", [
     },
   },
   {
-    name: "展开待办清单后问卷压缩题目区，按钮仍可用",
+    name: "未完成的计划在消息流里默认展开，问卷按钮仍可用",
     path: EPISODE_PATH,
     api: ASK_API,
     ready: questionReady,
     act: async (page) => {
-      await todoRow(page).click();
       const list = page.getByRole("region", { name: "待办清单" });
       await expect(list).toContainText("整理改动清单交给你确认");
       await waitForEntrance(list);
@@ -332,7 +332,7 @@ defineRegionScenarios("Agent 输入区", [
     },
   },
   {
-    name: "Agent 提问期间排队 20 条消息：托盘与问卷都在面板内，托盘里没有立即发送",
+    name: "Agent 提问期间排队 20 条消息：托盘与问卷都在面板内，托盘里没有插话或下一条执行",
     viewports: "both",
     path: EPISODE_PATH,
     api: QUEUE_ASK_API,
@@ -342,7 +342,7 @@ defineRegionScenarios("Agent 输入区", [
     },
     act: async (page) => {
       await expect(queueTray(page).getByText("第 20 条：结尾再加一个空镜")).toBeInViewport();
-      await expect(queueTray(page).getByRole("button", { name: "立即发送" })).toHaveCount(0);
+      await expect(queueTray(page).getByRole("button", { name: /立即发送|插话|下一条执行/ })).toHaveCount(0);
       await expect(queueTray(page).getByRole("button", { name: "编辑" }).last()).toBeInViewport();
       await expect(questionnaire(page).getByRole("button", { name: "下一题" })).toBeInViewport();
       const flowHeight = (await transcript(page).boundingBox())?.height ?? 0;

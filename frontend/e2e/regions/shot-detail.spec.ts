@@ -12,7 +12,7 @@ import { recordedDemoScript, workspaceOverride } from "../support/workspace-over
 const landscapeVideo = readFileSync(new URL("../fixtures/landscape.webm", import.meta.url));
 const BOARD_PATH = "/app/projects/demo/episodes/1";
 
-const recordedScript = recordedDemoScript().script;
+const { script: recordedScript, revision: baseRevision } = recordedDemoScript();
 
 const shotId = (n: number) => `E1S${String(n).padStart(2, "0")}`;
 
@@ -349,19 +349,6 @@ defineRegionScenarios("分镜详情", [
     },
   },
   {
-    name: "把文本提示词切回结构化前确认",
-    path: BOARD_PATH,
-    api: API,
-    ready: boardReady,
-    act: async (page) => {
-      await clearAgentOverlay(page);
-      await page.getByRole("button", { name: "清空文本并改用结构化编辑", exact: true }).first().click();
-      const dialog = page.getByRole("alertdialog", { name: "清空文本并改用结构化编辑？" });
-      await expect(dialog.getByRole("button", { name: "清空文本并改用结构化编辑" })).toBeVisible();
-      await waitForEntrance(dialog);
-    },
-  },
-  {
     name: "分镜列表长 ID 在窄栏安全折行不溢出，搜索支持完整 ID、位置与正文且纯数字不误命中 ID",
     path: BOARD_PATH,
     api: {
@@ -446,7 +433,7 @@ defineRegionScenarios("分镜详情", [
               segments: undefined,
               scenes: [scenes[1], scenes[0], ...scenes.slice(2)],
             },
-            revision: "rev-after-move",
+            revision: baseRevision + 1,
           }),
         });
       });
@@ -456,7 +443,7 @@ defineRegionScenarios("分镜详情", [
       await page.keyboard.press("ArrowUp");
       await expect(page.getByText(/「分镜 2」移到第 1 项/)).toBeAttached();
       await page.keyboard.press("Space");
-      expect((await move).postDataJSON()).toEqual({ script_file: "episode_1.json", after_id: null });
+      expect((await move).postDataJSON()).toEqual({ script_file: "episode_1.json", base_revision: baseRevision, after_id: null });
       await refreshed;
       await expect(shotList(page).getByRole("button", { name: "调整「分镜 1」的顺序" })).toBeEnabled();
       const items = shotList(page).getByRole("listitem");
@@ -597,7 +584,7 @@ defineViewportContracts("分镜详情", [
       });
       await expect(page.getByText(/「分镜 500」移到第 499 项/)).toBeAttached();
       await page.keyboard.press("Space");
-      expect((await move).postDataJSON()).toEqual({ script_file: "episode_1.json", after_id: "E1S498" });
+      expect((await move).postDataJSON()).toEqual({ script_file: "episode_1.json", base_revision: baseRevision, after_id: "E1S498" });
     },
   },
 ], { spec: "shot-detail.spec.ts" });

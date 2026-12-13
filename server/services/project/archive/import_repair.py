@@ -17,7 +17,7 @@ from lib.agent.profile_manifest import refresh_relocated_skill_projections
 from lib.artifacts.rendered_artifact import RENDERS_DIRNAME
 from lib.artifacts.sqlite_history import ResourceBatch, SQLiteHistory
 from lib.artifacts.version_manager import VersionManager
-from lib.episode.episode_ledger import parse_positive_episode_num
+from lib.episode.source_text import parse_positive_episode_num
 from lib.infra.content_digest import sha256_file
 from lib.infra.json_io import load_json
 from lib.infra.path_safety import PathTraversalError, safe_join, try_safe_join
@@ -60,8 +60,8 @@ from lib.project.resource_paths import (
     resource_of_path,
     resource_relative_path,
 )
-from lib.script.reference_video.draft_validation import dialogue_speakers
 from lib.script.reference_video.duration_migration import migrate_unit_durations
+from lib.script.reference_video.script_text import dialogue_speakers
 from lib.script.reference_video.text_parser import extract_mentions
 from lib.script.script_skeleton import SKELETONS, resolve_declared_kind, resolve_kind_items
 from server.services.project.archive.models import (

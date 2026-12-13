@@ -1,7 +1,7 @@
 
 import type {
   TaskProgress,
-  AssistantSessionResumedPayload,
+  AssistantSessionActivityPayload,
   EpisodeScript,
   ModelSettingEntry,
   NarrationDelivery,
@@ -68,18 +68,32 @@ export type ScriptEditOperation =
   | { op: "update"; id: string; fields: Record<string, unknown> }
   | { op: "insert_after"; after_id: string | null; item: Record<string, unknown> }
   | { op: "move_after"; id: string; after_id: string | null }
-  | { op: "remove"; id: string };
+  | { op: "remove"; id: string }
+  | { op: "split"; id: string; parts: Record<string, unknown>[] }
+  | { op: "undo" | "restore" | "undo_generation"; revision: number };
+
+export interface ScriptRevision {
+  number: number;
+  author: { kind: "creator" | "arcreel_agent" | "external_agent" };
+  summary: string;
+  changed_ids: string[];
+  anchors: (string | null)[];
+  moved_ids: string[];
+  created_at: string;
+  generation_id: string | null;
+}
 
 export interface ScriptEditCommand {
+  expected_script_file?: string;
   script?: string;
   episode?: number;
-  expected_revision: string;
+  expected_revision: number;
   operations: ScriptEditOperation[];
 }
 
 export interface EpisodeScriptSnapshot {
   script: EpisodeScript;
-  revision: string;
+  revision: number;
 }
 
 export interface VersionInfo {
@@ -111,7 +125,7 @@ export interface ProjectEventStreamOptions {
   onTaskProgress?: (payload: TaskProgress) => void;
   onChanges?: (payload: ProjectChangeBatchPayload) => void;
   onProjectDeleted?: (payload: ProjectDeletedPayload) => void;
-  onAssistantSessionResumed?: (payload: AssistantSessionResumedPayload) => void;
+  onAssistantSessionActivity?: (payload: AssistantSessionActivityPayload) => void;
   onError?: (error: SseStreamError) => void;
 }
 

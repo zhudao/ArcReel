@@ -182,13 +182,6 @@ class GenerateVideosRequest(BaseModel):
             "预检结果里的同名字段可以原样传入；其中没有点名的 unit 不受影响。"
         ),
     )
-    preview: StrictBool = Field(
-        default=False,
-        description=(
-            "true 时只预检、不入队：按正式提交同一份准入，返回 video_quote 报价单"
-            "（逐 unit 的去向、编排时长、申请档位、是否变档、预计费用与缺口）。"
-        ),
-    )
 
     @model_validator(mode="before")
     @classmethod
@@ -211,7 +204,7 @@ class _VideoCall:
     scope: ProjectScope
     caller: CallerContext
     services: Services
-    preview: bool = False
+    preview: bool
 
     @property
     def project_name(self) -> str:
@@ -328,7 +321,7 @@ def _preview_outcome(
         storyboard_durations=storyboard_durations,
         storyboard_costs=storyboard_costs,
     )
-    return ToolOutcome(value={"video_quote": sheet.to_payload(), "summary": sheet.summary(log)})
+    return ToolOutcome(value={"video_quote": sheet, "summary": sheet.summary(log)})
 
 
 def confirmation_lines(admission: BatchAdmission) -> list[str]:
@@ -424,6 +417,7 @@ async def _admit_storyboard_specs(
     """
 
     return await admit_storyboard_video_request(
+        preview=call.preview,
         project_name=call.project_name,
         project=project,
         script_file=script_filename,
@@ -532,9 +526,8 @@ async def _generate_reference_units(
     现行产物复用。调用方必须用持久化资产归属判定，不能只凭同名文件存在猜测；共享
     骨架还会先应用重规划闸门，迁移保留的旧产物不能让 ``needs_replan`` 单元绕过修复。
 
-    准入是一次性的：全部目标由 :func:`admit_reference_video_batch` 一起评估，任一目标
-    有问题就返回 :class:`BatchAdmissionRefused`，本次调用不产生任何任务（与 Web 批量入口
-    共用同一份判定）。跨档 unit 的申请档位没有与 ``confirmed_request_duration_seconds``
+    批量评估后逐个提交通过准入的目标。全部拒绝时返回 BatchAdmissionRefused。
+    跨档 unit 的申请档位没有与 ``confirmed_request_duration_seconds``
     精确相等时同样属于未通过，用户同意后调用方带对应档位重新调用完成入队。
 
     """
@@ -544,7 +537,6 @@ async def _generate_reference_units(
 
         project_dir = call.project_path
         output_dir = project_dir / "reference_videos"
-        output_dir.mkdir(parents=True, exist_ok=True)
 
         already_done: list[str] = []
         manifest_blocked: list[str] = []
@@ -588,6 +580,7 @@ async def _generate_reference_units(
     buildable = {spec.resource_id for spec in specs}
     targets = [unit for unit in units if isinstance(unit, dict) and str(unit.get("unit_id") or "") in buildable]
     admission = await admit_reference_video_batch(
+        preview=call.preview,
         project_name=call.project_name,
         project=project,
         project_path=project_dir,
@@ -606,10 +599,10 @@ async def _generate_reference_units(
     )
     if call.preview:
         return ReferenceGenerationPreview(admission)
-    if not admission.admitted:
+    if not any(ticket.admitted for ticket in admission.tickets) and admission.refused_tickets:
         return BatchAdmissionRefused(admission)
     projections = admission.projections()
-    admission.record_blocked_units(builder, states=states)
+    admission.record_blocked_units(builder, states=states, partial=True)
     admitted = {ticket.unit_id: ticket for ticket in admission.tickets if ticket.admitted}
     specs = [spec for spec in specs if spec.resource_id in admitted]
 
@@ -1055,9 +1048,12 @@ class _StoryboardBatch:
                     aspect_ratio=resolve_video_aspect_ratio(self.sb.project),
                 ),
             )
-        if not admission.admitted:
+        if not any(ticket.admitted for ticket in admission.tickets) and admission.refused_tickets:
             return _batch_admission_response(BatchAdmissionRefused(admission), self.log, self.builder, self.states)
 
+        admission.record_blocked_units(self.builder, states=self.states, partial=True)
+        admitted = {ticket.unit_id for ticket in admission.tickets if ticket.admitted}
+        specs = [spec for spec in specs if spec.resource_id in admitted]
         for spec in specs:
             spec.unit_id = spec.resource_id
             spec.source = self.call.caller.source
@@ -1333,14 +1329,41 @@ async def _generate_selected(
     )
 
 
-async def generate_videos(
+async def preview_video_generation(
     request: ToolRequest[GenerateVideosRequest],
     scope: ProjectScope,
     caller: CallerContext,
     services: Services,
 ) -> ToolOutcome[GenerationToolValue]:
-    args = request.value
-    call = _VideoCall(scope=scope, caller=caller, services=services, preview=args.preview)
+    result = await preview_video_quote(request, scope, caller, services)
+    if not isinstance(result.value, dict) or "video_quote" not in result.value:
+        return result
+    return ToolOutcome(value={**result.value, "video_quote": result.value["video_quote"].to_payload()})
+
+
+async def preview_video_quote(
+    request: ToolRequest[GenerateVideosRequest],
+    scope: ProjectScope,
+    caller: CallerContext,
+    services: Services,
+) -> ToolOutcome[GenerationToolValue]:
+    return await _run_video_generation(
+        request.value, _VideoCall(scope=scope, caller=caller, services=services, preview=True)
+    )
+
+
+async def submit_video_generation(
+    request: ToolRequest[GenerateVideosRequest],
+    scope: ProjectScope,
+    caller: CallerContext,
+    services: Services,
+) -> ToolOutcome[GenerationToolValue]:
+    return await _run_video_generation(
+        request.value, _VideoCall(scope=scope, caller=caller, services=services, preview=False)
+    )
+
+
+async def _run_video_generation(args: GenerateVideosRequest, call: _VideoCall) -> ToolOutcome[GenerationToolValue]:
     target = args.target
     log: list[str] = []
     try:
@@ -1364,5 +1387,7 @@ __all__ = [
     "GenerateVideosRequest",
     "SceneTarget",
     "SelectedTarget",
-    "generate_videos",
+    "preview_video_generation",
+    "preview_video_quote",
+    "submit_video_generation",
 ]

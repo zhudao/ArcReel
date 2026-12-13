@@ -9,8 +9,7 @@ import { openUnitPreview } from "@/actions/open-unit-preview";
 import { EPISODE_VIEW_EDIT, EPISODE_VIEW_PARAM } from "@/app-routes";
 import { EditTimelineEmptyState } from "@/components/canvas/edit-render/EditTimelineEmptyState";
 import { RenderButton } from "@/components/canvas/edit-render/RenderButton";
-import { EpisodeSourceReview } from "@/components/canvas/EpisodeSourceReview";
-import { AdScriptHost } from "@/components/canvas/shared/AdScriptDialog";
+import { studioProjectPath } from "@/components/studio/studio-location";
 import { PromptAuthoringHost } from "@/components/canvas/shared/PromptAuthoringDialog";
 import { ScriptPlanHost } from "@/components/canvas/shared/ScriptPlanDialog";
 import { TextTaskFailureNote } from "@/components/canvas/shared/TextTaskFailureNote";
@@ -39,9 +38,7 @@ import {
 import { EpisodeHead } from "./EpisodeHead";
 import { EpisodeHeaderActions, EpisodeHeaderSlotProvider } from "./EpisodeHeaderActions";
 import { EpisodePageHeader } from "./EpisodePageHeader";
-import { EpisodeSourceViewer } from "./EpisodeSourceViewer";
 import { EpisodeViewFactsProvider } from "./EpisodeViewScope";
-import { StorySettingView } from "./StorySettingView";
 
 const EditTimelineView = lazyNamed(() => import("@/components/canvas/edit/EditTimelineView"), "EditTimelineView");
 
@@ -188,16 +185,10 @@ function EpisodePageContent({
         />
       </LazyBoundary>
     );
-  } else if (view === "setting") {
-    body = (
-      <EpisodeViewFactsProvider value={facts}>
-        <StorySettingView projectName={projectName} overview={projectData?.overview} readOnly={demo} />
-      </EpisodeViewFactsProvider>
-    );
   } else if (demo && !script) {
     body = <DemoEpisodePlaceholder />;
   } else if (sourceReview) {
-    body = <EpisodeViewFactsProvider value={facts}><EpisodeSourceReview projectName={projectName} episode={episode} episodes={projectData?.episodes ?? []} /></EpisodeViewFactsProvider>;
+    body = <a href={`${studioProjectPath(projectName)}/episodes/${episode}/script`}>{t("studio_stage_script")}</a>;
   } else {
     body = <EpisodeViewFactsProvider value={facts}>{renderCanvas({ view, onViewChange: changeView })}</EpisodeViewFactsProvider>;
   }
@@ -216,16 +207,6 @@ function EpisodePageContent({
               canEditTitle={Boolean(meta) && !demo}
               onSaveTitle={onSaveTitle}
               canDelete={!isAd && !demo}
-            />
-          }
-          sourceEntry={
-            <EpisodeSourceViewer
-              key={`source::${projectName}::${episode}`}
-              projectName={projectName}
-              episode={episode}
-              projectData={projectData}
-              script={script}
-              demo={demo}
             />
           }
           progress={
@@ -247,13 +228,12 @@ function EpisodePageContent({
         />
         {!demo && (
           <>
-            <TextTaskFailureNote projectName={projectName} episode={episode} isAd={isAd} hasScript={hasScript} />
+            <TextTaskFailureNote projectName={projectName} episode={episode} />
             <ScriptPlanHost
               projectName={projectName}
               episode={episode}
               savedInstructions={meta?.script_plan_instructions}
             />
-            {isAd && <AdScriptHost projectName={projectName} episode={episode} />}
             <PromptAuthoringHost
               projectName={projectName}
               episode={episode}

@@ -12,7 +12,7 @@ import {
   MessageScrollerViewport,
   useMessageScroller,
 } from "@/components/ui/message-scroller";
-import { useAssistantStore } from "@/stores/assistant-store";
+import { hasActiveQueuedMessages, useAssistantStore } from "@/stores/assistant-store";
 import { AgentFailureCard } from "./AgentFailureCard";
 import { ArrivedFailuresContext } from "./arrived-failures";
 import { buildDisplayItems } from "./display-items";
@@ -49,9 +49,8 @@ function MessageFlowBody({ ref, onSubmitEdit, onRetryStartup }: MessageFlowProps
   const editingTurnUuid = useAssistantStore((s) => s.editingTurnUuid);
   const setEditingTurnUuid = useAssistantStore((s) => s.setEditingTurnUuid);
   const sending = useAssistantStore((s) => s.sending);
-  const sessionStatus = useAssistantStore((s) => s.sessionStatus);
   const hasPendingQuestion = useAssistantStore((s) => Boolean(s.pendingQuestion));
-  const hasQueuedMessages = useAssistantStore((s) => s.queuedMessages.length > 0);
+  const hasQueuedMessages = useAssistantStore(hasActiveQueuedMessages);
   const startupFailure = useAssistantStore((s) => s.startupFailure);
   const entries = useAssistantStore((s) => s.entries);
   const historySeq = useAssistantStore((s) => s.historySeq);
@@ -87,7 +86,7 @@ function MessageFlowBody({ ref, onSubmitEdit, onRetryStartup }: MessageFlowProps
                   announce={turn.uuid !== undefined && arrived.has(turn.uuid)}
                   editable={
                     Boolean(onSubmitEdit) &&
-                    canEditUserTurn(turn, { sessionStatus, hasPendingQuestion, isSending: sending, hasQueuedMessages })
+                    canEditUserTurn(turn, { hasPendingQuestion, isSending: sending, hasQueuedMessages })
                   }
                   editing={Boolean(turn.uuid) && turn.uuid === editingTurnUuid}
                   submitting={sending}

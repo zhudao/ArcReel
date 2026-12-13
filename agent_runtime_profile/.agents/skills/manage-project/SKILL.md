@@ -15,7 +15,8 @@ user-invocable: false
 - **资产 upsert（`table` + `entries`）**：`table` 取 `characters` / `scenes` / `props` / `products`，按名称合并字段（修订已有描述须由用户明确意图驱动；`aliases` 只供规划认人，不进引用）。角色 `derivatives` 按衍生名合并，只写相对本体的 `description`。
 - **项目概述（`overview`）**：支持 `synopsis` / `genre` / `theme` / `world_setting`（merge 语义，修订须用户明确意图驱动）。
 - **创作与模型设置（`settings`）**：与 Web `PATCH /api/v1/projects/{name}` 共享同一参数校验，支持：
-  - 基础创作：`title`、`style`、`style_template_id`、`clear_style_image`、`aspect_ratio`、`default_duration`、`target_duration`（仅广告）、`brief`（仅广告）、`grid_storyboard`（仅非广告 storyboard 项目，切换不影响旧分镜图）、`video_generate_audio`、`speech_rate_units_per_second`、`source_language`（`zh` / `en` / `vi`）。
+  - 广告简报按[本集原文](../video-workflow/references/project-operations.md)读写。
+  - 基础创作：`title`、`style`、`style_template_id`、`clear_style_image`、`aspect_ratio`、`default_duration`、`target_duration`（仅广告）、`grid_storyboard`（仅非广告 storyboard 项目，切换不影响旧分镜图）、`video_generate_audio`、`speech_rate_units_per_second`、`source_language`（`zh` / `en` / `vi`）。
   - 分集体量与时长（仅非广告）：`episode_target_units` 优先决定每集体量，未设置时 `plan_episodes` 才按 `episode_target_duration`（10–600 秒软目标）经口播语速折算。
   - 配音与声线：`narration_delivery`（`use_tts` / `post_production`）、`audio_backend`（`null` 恢复跟随全局）、`narration_voice`、`narration_speed`、`character_voice_binding`（`prompt` / `reference_audio`）。
   - 模型与推理覆盖：9 个媒体 `*_backend` / `*_provider_*`、`text_reasoning_effort_simple`、`text_reasoning_effort_complex`、`model_settings`。
@@ -41,13 +42,13 @@ user-invocable: false
 | 查全项目资产图状态 / 预览提示词 | `mcp__arcreel__get_asset_sheet_status`、`mcp__arcreel__get_prompt_preview` |
 | 本地全局资产库跨项目复用 | `mcp__arcreel__list_global_assets`、`mcp__arcreel__apply_global_assets`、`mcp__arcreel__save_asset_to_global_library`（仅本地复用，绝不触发供应商上传） |
 
-供应商素材库操作（`query_provider_assets`、`upload_to_provider_asset_library`、`select_provider_library_asset`、`release_provider_asset_link`）规则见[项目数据与运营操作](../video-workflow/references/project-operations.md#供应商素材库)。
+供应商素材库操作（`query_provider_assets`、`recheck_provider_asset_link`、`upload_to_provider_asset_library`、`select_provider_library_asset`、`release_provider_asset_link`）规则见[项目数据与运营操作](../video-workflow/references/project-operations.md#供应商素材库)。
 
 ## 4. 全媒体版本、任务控制与项目费用
 
 - **版本回滚**：`mcp__arcreel__list_resource_versions` 与 `mcp__arcreel__restore_resource_version` 覆盖全部 9 类资源（`video` / `character` / `scene` / `prop` / `product` / `character_derivative` / `storyboard` / `grid` / `narration_audio`）。
 - **任务与续取**：`mcp__arcreel__list_active_tasks` 查项目在途任务；`mcp__arcreel__cancel_task` 取消归属本项目的单个排队任务（运行中不可取消，严禁跨项目传 `task_id`）；`mcp__arcreel__retry_task_download` 接续 `artifact_download_failed` 下载。
-- **费用查询**：`mcp__arcreel__get_project_cost({"view": "estimate"})` 查预估与实际汇总；`view: "usage"` 分页查当前项目调用与计费明细。
+- **费用查询**：用 `mcp__arcreel__estimate_generation` 估算本次操作。用 `mcp__arcreel__get_project_cost` 查当前项目用量汇总，传 `view="usage"` 分页查调用明细。
 
 ## 5. 查询四类模型能力（`get_model_capabilities`）
 

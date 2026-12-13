@@ -1,11 +1,12 @@
 import { create } from "zustand";
 import type {
   AgentSessionConfig,
-  ContentBlock,
+  AssistantSessionActivityPayload,
   ContextUsageSnapshot,
   DraftDeltaPayload,
   DraftState,
   FailureObservation,
+  FocusTarget,
   PendingApproval,
   PendingQuestion,
   QueuedMessage,
@@ -29,7 +30,16 @@ export type StartupFailureOrigin = "send" | "rewrite" | "summary_branch";
 
 export type SessionResumeSignal =
   | { kind: "resumed"; projectName: string; sessionId: string }
-  | { kind: "resync"; projectName: string };
+  | { kind: "resync"; projectName: string; refreshList: boolean }
+  | { kind: "list"; projectName: string };
+
+export type DraftRef = Extract<FocusTarget, { kind: "shot" | "asset" | "episode" }>;
+
+interface ComposerDraft {
+  text: string;
+  /** 未设置时跟随选中项；null 表示首次输入时没有选中项。 */
+  reference?: DraftRef | null | "dismissed";
+}
 
 interface AssistantState {
   sessions: SessionMeta[];
@@ -46,7 +56,8 @@ interface AssistantState {
   queuedMessages: QueuedMessage[];
 
   input: string;
-  composerAppends: ContentBlock[][];
+  /** 未发送的输入框文字与引用，按项目与会话分开保存；面板关闭或切换会话后回来仍在。 */
+  composerDrafts: Record<string, ComposerDraft>;
   sending: boolean;
   interrupting: boolean;
   error: string | null;
@@ -76,6 +87,8 @@ interface AssistantState {
   isDraftSession: boolean;
 
   sessionResumeSignals: SessionResumeSignal[];
+  /** 读列表时用对象身份识别请求发出后到达的活动。 */
+  sessionActivities: Record<string, AssistantSessionActivityPayload>;
 
   setSessions: (sessions: SessionMeta[]) => void;
   setCurrentSessionId: (id: string | null) => void;
@@ -92,10 +105,10 @@ interface AssistantState {
   setQueuedMessages: (messages: QueuedMessage[]) => void;
   upsertQueuedMessage: (message: QueuedMessage) => void;
   removeQueuedMessage: (id: string) => void;
-  hasLeftQueue: (id: string) => boolean;
   setInput: (input: string) => void;
-  appendToComposer: (content: ContentBlock[]) => void;
-  takeComposerAppends: () => ContentBlock[][];
+  setComposerDraft: (key: string, text: string) => void;
+  acceptComposerDraft: (key: string, submitted: string, target: string) => void;
+  setComposerReference: (key: string, reference: DraftRef | null | "dismissed") => void;
   setSending: (sending: boolean) => void;
   setInterrupting: (interrupting: boolean) => void;
   setError: (error: string | null, detail?: string | null) => void;
@@ -120,8 +133,19 @@ interface AssistantState {
   setCurrentProject: (project: string | null) => void;
   setIsDraftSession: (draft: boolean) => void;
   notifySessionResumed: (projectName: string, sessionId: string) => void;
-  requestSessionResync: (projectName: string) => void;
+  requestSessionResync: (projectName: string, refreshList?: boolean) => void;
+  /** 项目事件流报来的会话状态；不认识的会话（别的窗口新建）改为重新拉取列表。 */
+  applySessionActivity: (payload: AssistantSessionActivityPayload) => void;
   takeSessionResumeSignals: () => SessionResumeSignal[];
+}
+
+export function hasActiveQueuedMessages(state: AssistantState): boolean {
+  return state.queuedMessages.some((message) => message.state !== "unknown");
+}
+
+/** 输入框草稿的归属：同一项目里每个会话（新会话为 draft）各有一份。 */
+export function composerDraftKey(project: string | null, sessionId: string | null): string {
+  return `${project ?? ""}:${sessionId ?? "draft"}`;
 }
 
 export const useAssistantStore = create<AssistantState>((set, get) => {
@@ -166,7 +190,7 @@ export const useAssistantStore = create<AssistantState>((set, get) => {
     historySeq: -1,
     queuedMessages: [],
     input: "",
-    composerAppends: [],
+    composerDrafts: {},
     sending: false,
     interrupting: false,
     error: null,
@@ -189,6 +213,7 @@ export const useAssistantStore = create<AssistantState>((set, get) => {
     currentProject: null,
     isDraftSession: false,
     sessionResumeSignals: [],
+    sessionActivities: {},
 
     setSessions: (sessions) => set({ sessions }),
     setCurrentSessionId: (id) => set({ currentSessionId: id }),
@@ -296,13 +321,33 @@ export const useAssistantStore = create<AssistantState>((set, get) => {
       const queuedMessages = withoutQueued(get().queuedMessages, id);
       if (queuedMessages !== get().queuedMessages) set({ queuedMessages });
     },
-    hasLeftQueue: (id) => settledQueuedIds.has(id),
     setInput: (input) => set({ input }),
-    appendToComposer: (content) => set({ composerAppends: [...get().composerAppends, content] }),
-    takeComposerAppends: () => {
-      const appends = get().composerAppends;
-      if (appends.length > 0) set({ composerAppends: [] });
-      return appends;
+    setComposerDraft: (key, text) => {
+      const drafts = get().composerDrafts;
+      const next = { ...drafts };
+      if (!text) delete next[key];
+      else if (text.trim() || !drafts[key]?.text.trim()) next[key] = { ...drafts[key], text };
+      else next[key] = { text };
+      set({ composerDrafts: next });
+    },
+    acceptComposerDraft: (key, submitted, target) => {
+      const drafts = get().composerDrafts;
+      const draft = drafts[key];
+      if (!draft) return;
+      const sent = submitted.trimEnd();
+      // 预填会去掉末尾空白再换行追加。被替换的草稿不属于本次发送。
+      if (sent && draft.text !== submitted && !draft.text.startsWith(`${sent}\n`)) return;
+      const text = draft.text.slice(sent.length).trimStart();
+      const next = { ...drafts };
+      delete next[key];
+      // 目标已有独立草稿时，保留两份各自的引用。
+      const destination = drafts[target] ? key : target;
+      if (text) next[destination] = { ...draft, text };
+      set({ composerDrafts: next });
+    },
+    setComposerReference: (key, reference) => {
+      const drafts = get().composerDrafts;
+      set({ composerDrafts: { ...drafts, [key]: { text: drafts[key]?.text ?? "", reference } } });
     },
     setSending: (sending) => set({ sending }),
     setInterrupting: (interrupting) => set({ interrupting }),
@@ -349,8 +394,19 @@ export const useAssistantStore = create<AssistantState>((set, get) => {
     setIsDraftSession: (draft) => set({ isDraftSession: draft }),
     notifySessionResumed: (projectName, sessionId) =>
       set((s) => ({ sessionResumeSignals: [...s.sessionResumeSignals, { kind: "resumed", projectName, sessionId }] })),
-    requestSessionResync: (projectName) =>
-      set((s) => ({ sessionResumeSignals: [...s.sessionResumeSignals, { kind: "resync", projectName }] })),
+    requestSessionResync: (projectName, refreshList = true) =>
+      set((s) => ({ sessionResumeSignals: [...s.sessionResumeSignals, { kind: "resync", projectName, refreshList }] })),
+    applySessionActivity: (activity) => {
+      const { project_name: projectName, session_id: id, status, attention, resumed } = activity;
+      const { sessions, sessionResumeSignals, sessionActivities } = get();
+      const signals: SessionResumeSignal[] = resumed ? [{ kind: "resumed", projectName, sessionId: id }] : [];
+      if (!sessions.some((s) => s.id === id)) signals.push({ kind: "list", projectName });
+      set({
+        sessionActivities: { ...sessionActivities, [id]: activity },
+        sessions: sessions.map((s) => (s.id === id ? { ...s, status, attention } : s)),
+        ...(signals.length > 0 ? { sessionResumeSignals: [...sessionResumeSignals, ...signals] } : {}),
+      });
+    },
     takeSessionResumeSignals: () => {
       const signals = get().sessionResumeSignals;
       if (signals.length > 0) set({ sessionResumeSignals: [] });

@@ -34,6 +34,7 @@ from server.agent_runtime.driver import (
     EngineCLINotFoundError,
     EngineConnectionError,
     EngineError,
+    EngineInputNotSentError,
     EngineProcessError,
     EngineSessionSpec,
     InputReceipt,
@@ -68,7 +69,7 @@ PI_CAPABILITIES = EngineCapabilities(
     supported_permission_modes=["approval-required", "auto-accept-edits", "auto", "full-access"],
     enforces_approval_required=True,
     supports_input_receipt=True,
-    supports_queue_withdrawal=False,
+    supports_steer=True,
     supports_interrupt=True,
     supports_cold_resume=True,
     supports_native_fork=False,
@@ -378,7 +379,7 @@ class PiSessionHandle(SubprocessSessionHandleBase):
         self._mcp_binding_event = asyncio.Event()
         self._verified_mcp_binding: dict[str, Any] | None = None
         self._effective_permission_mode: PermissionMode = resolve_effective_permission_mode(
-            spec.permission_mode,
+            "approval-required" if spec.role == "review" else spec.permission_mode,
             engine_kind="pi",
             supported_modes=PI_CAPABILITIES.supported_permission_modes,
             enforces_approval_required=PI_CAPABILITIES.enforces_approval_required,
@@ -727,7 +728,7 @@ class PiSessionHandle(SubprocessSessionHandleBase):
                     created_at=utc_now_iso(),
                 )
                 resolution: ApprovalResolution = await self._spec.on_approval(approval)
-                if resolution.decision in ("allow_once", "allow_session", "allow_always"):
+                if resolution.decision in ("allow_once", "allow_session"):
                     val = resolution.decision
                 else:
                     fb = (resolution.feedback or "").strip()
@@ -921,6 +922,8 @@ class PiSessionHandle(SubprocessSessionHandleBase):
         if images:
             cmd["images"] = images
         queued = self._is_streaming
+        if priority == "now" and not queued:
+            raise EngineInputNotSentError("Pi turn has already ended")
         pending = (message_uuid, text)
         if queued:
             cmd["streamingBehavior"] = "steer" if priority == "now" else "followUp"
@@ -948,13 +951,11 @@ class PiSessionHandle(SubprocessSessionHandleBase):
             )
         else:
             text = ""
-        index = next((i for i, (_uuid, sent) in enumerate(self._pending_queued_inputs) if sent == text), 0)
+        index = next((i for i, (_uuid, sent) in enumerate(self._pending_queued_inputs) if sent == text), None)
+        if index is None:
+            return
         message_uuid, _text = self._pending_queued_inputs.pop(index)
         self._event_queue.put_nowait({"type": "command_lifecycle", "command_uuid": message_uuid, "state": "started"})
-
-    async def cancel_queued_message(self, message_uuid: str) -> bool:
-        del message_uuid
-        return False
 
     async def interrupt(self) -> None:
         pending_ui = list(self._ui_tasks.values())
@@ -988,7 +989,7 @@ class PiSessionHandle(SubprocessSessionHandleBase):
 
     async def set_permission_mode(self, mode: PermissionMode) -> None:
         effective = resolve_effective_permission_mode(
-            mode,
+            "approval-required" if self._spec.role == "review" else mode,
             engine_kind="pi",
             supported_modes=PI_CAPABILITIES.supported_permission_modes,
             enforces_approval_required=PI_CAPABILITIES.enforces_approval_required,

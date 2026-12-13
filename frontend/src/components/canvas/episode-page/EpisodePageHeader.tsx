@@ -26,7 +26,6 @@ function DisabledViewTab({ view, label }: { view: EpisodeView; label: string }) 
 
 export function EpisodePageHeader({
   head,
-  sourceEntry,
   progress,
   tabs,
   view,
@@ -35,7 +34,6 @@ export function EpisodePageHeader({
   onActionsSlot,
 }: {
   head: ReactNode;
-  sourceEntry: ReactNode;
   progress: ReactNode;
   tabs: EpisodeViewTab[];
   view: EpisodeView;
@@ -45,7 +43,6 @@ export function EpisodePageHeader({
 }) {
   const { t } = useTranslation("dashboard");
   const label: Record<EpisodeView, string> = {
-    setting: t("episode_view_setting"),
     plan: t("episode_view_plan"),
     grid: t("episode_view_grid"),
     board: boardLabel,
@@ -56,7 +53,6 @@ export function EpisodePageHeader({
       <div className="flex h-11 items-center gap-2 px-4 @min-[960px]/canvas:gap-3">
         {head}
         <div className="flex shrink-0 items-center gap-1.5 @min-[960px]/canvas:gap-2">
-          {sourceEntry}
           {progress}
         </div>
       </div>

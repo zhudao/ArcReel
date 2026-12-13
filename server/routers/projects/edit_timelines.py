@@ -4,7 +4,6 @@
 行为全部在 lib 层剪辑时间线命令、成片服务与剪映草稿服务里；渲染作为 ``render`` 车道任务入队。
 """
 
-import asyncio
 import shutil
 from collections.abc import Awaitable, Callable
 from functools import partial
@@ -31,21 +30,23 @@ from lib.final_cut.basis import SubtitleMode
 from lib.final_cut.errors import FinalCutError
 from lib.final_cut.overview import EpisodeEditOverview, episode_edit_overview
 from lib.final_cut.service import FinalCutService, FinalCutStatus
-from lib.generation.generation_queue import ActiveTaskRequestConflict, GenerationQueue, get_generation_queue
-from lib.infra.api_errors import ApiError, UnprocessableError
+from lib.generation.generation_batch import GenerationBatchReadModel
+from lib.generation.generation_queue import GenerationQueue, get_generation_queue
+from lib.infra.api_errors import ApiError
 from lib.jianying_draft.basis import DraftNarration
 from lib.jianying_draft.errors import JianyingDraftError
 from lib.jianying_draft.results import JianyingDraftStatus
 from lib.project.project_change_hints import project_change_source
 from lib.project.project_manager import get_project_manager
-from lib.workflow.operation_admission import AdmissionState
-from lib.workflow.workflow_state import WorkflowActionType, WorkflowRequestError, WorkflowStateService
 from server.http.auth import CurrentUser, verify_download_token
 from server.http.dependencies import require_project_migration_ok
 from server.http.i18n import Translator
+from server.services.media.render_submission import enqueue_render_batch
 from server.services.presentation.final_cuts import final_cut_download_url
 from server.services.presentation.timeline_preview import TimelinePreviewMedia, TimelinePreviewService
+from server.services.runtime import CallerContext
 from server.services.tasks.render_tasks import (
+    RenderTaskRequest,
     final_cut_task_request,
     jianying_draft_task_request,
     timeline_render_resource_ids,
@@ -88,11 +89,6 @@ def get_episode_edit_overview() -> EpisodeEditOverviewReader:
 EpisodeEditOverviewDep = Annotated[EpisodeEditOverviewReader, Depends(get_episode_edit_overview)]
 
 
-def get_workflow_state_service() -> WorkflowStateService:
-    return WorkflowStateService(get_project_manager())
-
-
-WorkflowStateServiceDep = Annotated[WorkflowStateService, Depends(get_workflow_state_service)]
 GenerationQueueDep = Annotated[GenerationQueue, Depends(get_generation_queue)]
 
 
@@ -184,10 +180,23 @@ class RenderFinalCutBody(BaseModel):
     subtitles: SubtitleMode | None = None
 
 
-class FinalCutSubmission(BaseModel):
-    task_id: str
+class RenderSubmission(BaseModel):
+    task_id: str | None
     deduped: bool
     artifact_path: str
+    generation_batch: GenerationBatchReadModel
+
+
+async def _submit_render(
+    request: RenderTaskRequest, project_name: str, operation: str, user_id: str, queue: GenerationQueue
+) -> RenderSubmission:
+    batch = await enqueue_render_batch(
+        request, project_name=project_name, operation=operation, caller=CallerContext(user_id, "webui"), queue=queue
+    )
+    (member,) = batch.members
+    return RenderSubmission(
+        task_id=member.task_id, deduped=member.deduped, artifact_path=request.artifact_path, generation_batch=batch
+    )
 
 
 class FinalCutStatusResponse(FinalCutStatus):
@@ -216,24 +225,9 @@ async def create_edit_timeline(
     episode: Annotated[int, PathParam(ge=1)],
     body: CreateEditTimelineRequest,
     service: EditTimelineServiceDep,
-    workflow: WorkflowStateServiceDep,
     user: CurrentUser,
-    _t: Translator,
 ) -> EditTimelineReadout:
-    """按脚本机械新建；准入与制作状态 ``operations.create_edit_timeline`` 同一份谓词：本集至少有一个可用视频。
-
-    读不出准入（项目或集不存在等）时不在这里拒绝，由命令报对应的领域错误。
-    """
-    try:
-        status = await asyncio.to_thread(workflow.get_status, project_name, episode)
-    except FileNotFoundError, WorkflowRequestError:
-        status = None
-    admission = None
-    if status is not None and status.target is not None and status.target.episode == episode:
-        admission = status.operations.get(WorkflowActionType.CREATE_EDIT_TIMELINE)
-    if admission is not None and admission.state is AdmissionState.REFUSED:
-        reason = _t(f"operation_{admission.reason}", where=_t("operation_episode", episode=episode))
-        raise UnprocessableError("edit_timeline_refused", reason=reason)
+    """按本集正式脚本新建，允许片段暂缺视频。"""
     try:
         with project_change_source("webui"):
             return await service.create_from_script(
@@ -385,7 +379,7 @@ async def render_final_cut(
     queue: GenerationQueueDep,
     user: CurrentUser,
     body: RenderFinalCutBody | None = None,
-) -> FinalCutSubmission:
+) -> RenderSubmission:
     """先按所选版本检查阻断问题再入队；``revision`` 省略时渲染提交时的最新修订。"""
     request_body = body or RenderFinalCutBody()
     try:
@@ -403,15 +397,7 @@ async def render_final_cut(
     request = final_cut_task_request(
         episode=check.episode, timeline_id=check.timeline_id, revision=check.revision, variant=check.variant
     )
-    try:
-        enqueued = await queue.enqueue_task(
-            project_name=project_name, **request.enqueue_fields(), source="webui", user_id=user.id
-        )
-    except ActiveTaskRequestConflict as exc:
-        raise ApiError("final_cut_render_in_progress", status_code=409, task_id=exc.existing_task_id) from exc
-    return FinalCutSubmission(
-        task_id=enqueued["task_id"], deduped=bool(enqueued.get("deduped", False)), artifact_path=request.artifact_path
-    )
+    return await _submit_render(request, project_name, "render_final_cut", user.id, queue)
 
 
 @router.get("/projects/{project_name}/edit-timelines/{timeline_id}/final-cut")
@@ -440,12 +426,6 @@ class ExportJianyingDraftBody(BaseModel):
 
     revision: int | None = Field(default=None, ge=1)
     narration: DraftNarration | None = None
-
-
-class JianyingDraftSubmission(BaseModel):
-    task_id: str
-    deduped: bool
-    artifact_path: str
 
 
 _JIANYING_DRAFT_STATUS: dict[str, int] = {
@@ -479,7 +459,7 @@ async def export_jianying_draft(
     queue: GenerationQueueDep,
     user: CurrentUser,
     body: ExportJianyingDraftBody | None = None,
-) -> JianyingDraftSubmission:
+) -> RenderSubmission:
     """先检查阻断问题再入队；``revision`` 省略时导出提交时的最新修订。"""
     request_body = body or ExportJianyingDraftBody()
     try:
@@ -496,15 +476,7 @@ async def export_jianying_draft(
         revision=check.revision,
         narration=check.narration,
     )
-    try:
-        enqueued = await queue.enqueue_task(
-            project_name=project_name, **request.enqueue_fields(), source="webui", user_id=user.id
-        )
-    except ActiveTaskRequestConflict as exc:
-        raise ApiError("jianying_draft_export_in_progress", status_code=409, task_id=exc.existing_task_id) from exc
-    return JianyingDraftSubmission(
-        task_id=enqueued["task_id"], deduped=bool(enqueued.get("deduped", False)), artifact_path=request.artifact_path
-    )
+    return await _submit_render(request, project_name, "export_jianying_draft", user.id, queue)
 
 
 @router.get("/projects/{project_name}/edit-timelines/{timeline_id}/jianying-draft")

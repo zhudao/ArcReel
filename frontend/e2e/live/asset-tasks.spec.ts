@@ -77,7 +77,7 @@ function assetMenu(page: Page, name: string) {
 
 async function openCharacter(page: Page, name: string) {
   await page.getByRole("button", { name, exact: true }).click();
-  return page.getByRole("dialog", { name });
+  return page.getByRole("dialog", { name, exact: true });
 }
 
 function derivative(sheet: Locator, name: string) {
@@ -235,18 +235,22 @@ test("sibling derivatives can run together and voice can finish off the first ta
   await release(request, [base.task_id]);
 });
 
-test("batch settlement and workflow leave the running state after task results fall off the recent page", async ({ page, request }) => {
+test("batch settlement sends a notification after task results fall off the recent page", async ({ page, request }) => {
   const project = "batch-workflow";
   const projectApi = await createProject(request, project, "批次与制作进度");
   await post(request, `${projectApi}/episodes`, { title: "第一集" });
   await addCharacter(request, projectApi, "角色甲");
   await addCharacter(request, projectApi, "角色乙");
   const { script_file } = await post<{ script_file: string }>(request, `${projectApi}/episodes/1/blank-script`, {});
-  const { item } = await post<{ item: { segment_id: string } }>(request, `${projectApi}/script-items`, {
-    script_file, novel_text: "角色甲遇见角色乙。",
+  const { revision } = await (await request.get(`${projectApi}/scripts/episode_1.json`)).json() as { revision: number };
+  const { item, edit_result } = await post<{
+    edit_result: { revision: number };
+    item: { segment_id: string };
+  }>(request, `${projectApi}/script-items`, {
+    script_file, base_revision: revision, novel_text: "角色甲遇见角色乙。",
   });
   await expect(await request.patch(`${projectApi}/segments/${item.segment_id}`, {
-    data: { script_file, characters_in_segment: ["角色甲", "角色乙"] },
+    data: { script_file, base_revision: edit_result.revision, characters_in_segment: ["角色甲", "角色乙"] },
   })).toBeOK();
 
   await page.goto(`/app/projects/${project}/characters`);
@@ -264,17 +268,10 @@ test("batch settlement and workflow leave the running state after task results f
   const before = await recentIds(request, project);
   for (const id of ids) expect(before).not.toContain(id);
   await page.getByRole("button", { name: /^1 第一集/ }).click();
-  await page.getByTestId("workflow-panel").click();
-  const workflow = page.getByRole("dialog").filter({ has: page.getByRole("heading", { name: "制作进度", exact: true }) });
-  await expect(workflow.getByText(/角色 · (生成中|排队中)/)).toHaveCount(2);
-
   await release(request, ids, "failure");
-  await expect(workflow.getByText(/角色 · (生成中|排队中)/)).toHaveCount(0, { timeout: 15_000 });
-  await expect(workflow).toBeVisible();
   const recent = await recentIds(request, project);
   for (const id of ids) expect(recent).not.toContain(id);
 
-  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: /^工作区通知/ }).click();
   const notifications = page.getByRole("dialog").filter({ has: page.getByRole("heading", { name: "工作区通知" }) });
   await expect(notifications.getByText("资产图批量生成结束：0 张已生成，2 张失败")).toHaveCount(1);

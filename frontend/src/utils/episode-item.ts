@@ -26,18 +26,11 @@ function str(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-function imagePromptScene(item: Item): string {
-  const prompt = item.image_prompt;
-  if (typeof prompt === "string") return prompt.trim();
-  if (prompt && typeof prompt === "object") return str((prompt as Item).scene);
-  return "";
-}
-
 function itemBody(item: Item): string {
   if ("segment_id" in item) return str(item.novel_text);
   if ("unit_id" in item) return str(item.text).replace(/@\[([^\]]*)\]/g, "@$1");
-  if ("shot_id" in item) return str(item.voiceover_text) || imagePromptScene(item);
-  return str(item.scene_description) || imagePromptScene(item) || str(item.source_text);
+  if ("shot_id" in item) return str(item.voiceover_text) || str(item.image_prompt);
+  return str(item.scene_description) || str(item.image_prompt) || str(item.source_text);
 }
 
 export function itemExcerpt(item: Item): string {
@@ -103,4 +96,18 @@ export function findEpisodeItem(scripts: Readonly<Record<string, unknown>>, item
     }
   }
   return null;
+}
+
+/** 按当前顺序列出一集脚本里的镜头（稳定 ID 与摘录）；不认识的结构返回空列表。 */
+export function listEpisodeItems(script: unknown): Array<{ id: string; excerpt: string }> {
+  if (!script || typeof script !== "object") return [];
+  for (const [arrayKey, idKey] of ITEM_ARRAYS) {
+    const items = (script as Item)[arrayKey];
+    if (!Array.isArray(items)) continue;
+    return items.flatMap((item) => {
+      const id = (item as Item | null)?.[idKey];
+      return typeof id === "string" ? [{ id, excerpt: itemExcerpt(item as Item) }] : [];
+    });
+  }
+  return [];
 }

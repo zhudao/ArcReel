@@ -23,7 +23,6 @@ export default {
   "label.project_settings": "Cài đặt dự án",
   "label.overview": "Tổng quan dự án",
   "label.episode": "{{episode_name}}",
-  "label.script_plan": "Kế hoạch kịch bản {{episode_name}}",
 
   "entity.project": "dự án",
   "entity.character": "nhân vật",
@@ -35,9 +34,7 @@ export default {
   "entity.shot": "cú máy",
   "entity.reference_unit": "đơn vị video",
   "entity.episode": "tập",
-  "entity.script_plan": "kế hoạch kịch bản",
   "entity.overview": "tổng quan dự án",
-  "entity.draft": "kết quả kế hoạch kịch bản",
   "entity.grid": "phân cảnh đa lưới",
   "entity.task": "tác vụ",
   "entity.fallback": "mục",
@@ -56,28 +53,10 @@ export default {
   "single.deleted": "Đã xóa {{label}}",
   "single.updated": "Đã cập nhật {{label}}",
 
-  "deferred.storyboard_ready":
-    "AI vừa tạo ảnh phân cảnh của {{label}}. Nhấn để xem",
-  "deferred.video_ready": "AI vừa tạo video của {{label}}. Nhấn để xem",
-  "deferred.generated": "Đã tạo xong {{label}}",
-  "deferred.completed": "Đã hoàn tất {{label}}",
-  "deferred.created": "AI vừa thêm {{label}}. Nhấn để xem",
-  "deferred.deleted": "AI vừa xóa {{label}}. Nhấn để xem",
-  "deferred.updated": "AI vừa cập nhật {{label}}. Nhấn để xem",
-
   "group.generated": "Đã tạo {{count}} {{entity}}: {{summary}}",
   "group.created": "Đã thêm {{count}} {{entity}}: {{summary}}",
   "group.deleted": "Đã xóa {{count}} {{entity}}: {{summary}}",
   "group.updated": "Đã cập nhật {{count}} {{entity}}: {{summary}}",
-
-  "group_deferred.generated":
-    "AI vừa tạo {{count}} {{entity}}: {{summary}}. Nhấn để xem",
-  "group_deferred.created":
-    "AI vừa thêm {{count}} {{entity}}: {{summary}}. Nhấn để xem",
-  "group_deferred.deleted":
-    "AI vừa xóa {{count}} {{entity}}: {{summary}}. Nhấn để xem",
-  "group_deferred.updated":
-    "AI vừa cập nhật {{count}} {{entity}}: {{summary}}. Nhấn để xem",
 
   "list.separator": ", ",
   "list.more_suffix": " và nhiều mục khác",

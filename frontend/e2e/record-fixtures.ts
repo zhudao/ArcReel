@@ -47,6 +47,7 @@ const RECORDINGS: Recording[] = [
   { file: "projects", method: "GET", path: "/api/v1/projects" },
   { file: "deleted-projects", method: "GET", path: "/api/v1/deleted-projects" },
   { file: "project-demo-workspace", method: "GET", path: `/api/v1/projects/${DEMO_PROJECT}/workspace` },
+  { file: "project-demo-pending-items", method: "GET", path: `/api/v1/projects/${DEMO_PROJECT}/pending-items` },
   { file: "project-demo-workspace-overview", method: "GET", path: `/api/v1/projects/${DEMO_PROJECT}/workspace?include_episodes=false` },
   { file: "project-demo-workspace-episode-1", method: "GET", path: `/api/v1/projects/${DEMO_PROJECT}/workspace?episodes=1` },
   { file: "project-demo-script-episode-1", method: "GET", path: `/api/v1/projects/${DEMO_PROJECT}/scripts/episode_1.json` },
@@ -69,9 +70,6 @@ const RECORDINGS: Recording[] = [
   { file: "project-demo-video-capabilities", method: "GET", path: `/api/v1/projects/${DEMO_PROJECT}/video-capabilities`, status: 422 },
   { file: "project-demo-assistant-skills", method: "GET", path: `/api/v1/projects/${DEMO_PROJECT}/assistant/skills` },
   { file: "project-demo-assistant-sessions", method: "GET", path: `/api/v1/projects/${DEMO_PROJECT}/assistant/sessions` },
-  { file: "project-demo-workflow-status", method: "GET", path: `/api/v1/projects/${DEMO_PROJECT}/workflow-status` },
-  { file: "project-demo-workflow-plan", method: "POST", path: `/api/v1/projects/${DEMO_PROJECT}/workflow-plan`, json: { episode_id: 1 } },
-  { file: "project-demo-cost-estimate", method: "GET", path: `/api/v1/projects/${DEMO_PROJECT}/cost-estimate` },
   { file: "provider-gemini-aistudio-config", method: "GET", path: "/api/v1/providers/gemini-aistudio/config" },
   { file: "provider-gemini-aistudio-credentials", method: "GET", path: "/api/v1/providers/gemini-aistudio/credentials" },
   { file: "provider-gemini-aistudio-multiplier", method: "GET", path: "/api/v1/providers/gemini-aistudio/multiplier" },
@@ -129,7 +127,6 @@ const RECORDINGS: Recording[] = [
   { file: "assets-character-by-name-lin-xi", method: "GET", path: `/api/v1/assets/by-name?type=character&name=${encodeURIComponent("林夕")}` },
   { file: "project-demo-agent-profile", method: "GET", path: `/api/v1/projects/${DEMO_PROJECT}/agent-profile` },
   { file: "project-demo-agent-memory", method: "GET", path: `/api/v1/projects/${DEMO_PROJECT}/agent-memory` },
-  { file: "project-demo-episodes-view", method: "GET", path: `/api/v1/projects/${DEMO_PROJECT}/episodes-view` },
   { file: "project-demo-file-view", method: "GET", path: `/api/v1/projects/${DEMO_PROJECT}/file-view?path=` },
   { file: "project-demo-file-view-scripts", method: "GET", path: `/api/v1/projects/${DEMO_PROJECT}/file-view?path=scripts` },
   { file: "project-demo-trash", method: "GET", path: `/api/v1/projects/${DEMO_PROJECT}/trash` },
@@ -181,9 +178,6 @@ function createNormalizer(dataDir: string): (value: unknown) => unknown {
     if (value && typeof value === "object") {
       return Object.fromEntries(
         Object.entries(value).map(([key, item]) => {
-          if (parentKey === undefined && key === "revision" && typeof item === "string" && item.startsWith("sha256-v1:")) {
-            return [key, "sha256-v1:<script-revision>"];
-          }
           const fixed = FIXED_VALUES.get(key);
           if (fixed !== undefined) return [key, fixed];
           if (SIZE_KEYS.has(key) && typeof item === "number" && item > 0) return [key, FIXED_SIZE];
@@ -323,11 +317,6 @@ async function record(perturb: boolean): Promise<Map<string, string>> {
     await postJson(baseUrl, token, "/__record/start-progress", {});
     await recordResponse({ file: "running-text-task", method: "GET", path: "/api/v1/projects/progress-demo/tasks/active" });
     await postJson(baseUrl, token, "/__record/finish-progress", {});
-    const planningProject = "/api/v1/projects/progress-demo";
-    await postJson(baseUrl, token, `${planningProject}/episodes`, { title: "长文本规划" });
-    const episode = `${planningProject}/episodes/1`;
-    await recordResponse({ file: "episode-source-save", method: "PUT", path: `${episode}/source`, json: { text: "山雨初歇。", confirm: false } });
-    await recordResponse({ file: "episode-script-plan", method: "POST", path: `${episode}/script-plan`, json: {} });
     return files;
   } finally {
     if (!exited) backend.kill("SIGTERM");

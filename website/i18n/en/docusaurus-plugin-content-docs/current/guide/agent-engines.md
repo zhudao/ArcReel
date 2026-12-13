@@ -30,7 +30,15 @@ ArcReel Agent supports two source categories:
 
 > Unified provider API keys are injected only into the isolated session subprocess environment or session-scoped temporary config. ArcReel never writes them into the global process environment and never modifies your host CLI configuration files.
 
-You can run multiple sessions bound to different provider credentials or direct Agent connections concurrently within the same project. While a session is idle, you can switch provider models or direct connections on the same engine, reasoning effort, and the four-level permission mode (`approval-required` < `auto-accept-edits` < `auto` < `full-access`, defaulting to `full-access`) from the chat composer; to switch to a different underlying engine, start a new session.
+You can run multiple sessions bound to different provider credentials or direct Agent connections concurrently within the same project. While a session is idle, you can switch provider models or direct connections on the same engine, reasoning effort, and the four-level permission mode (`approval-required` < `auto-accept-edits` < `auto` < `full-access`, defaulting to `auto`) from the chat composer; to switch to a different underlying engine, start a new session. Models you favorite in the model picker stay favorited across all sessions. If the current engine does not support the selected permission mode, the session uses a safer mode the engine supports, and the chat composer shows the mode in effect and why; if the engine cannot enforce `approval-required`, the session refuses to start instead of downgrading.
+
+### Queue, steer, and rewrite messages {#queued-messages}
+
+You can send more messages while the agent works. The server keeps pending messages across restarts. You can edit, delete, or reorder them until delivery starts. The server sends the first message once the current turn ends and all questions and approvals have been resolved.
+
+- To add instructions to the current turn, select **Interject** on a pending message. If the engine does not support steering, choose **Run next** to move it to the front of the queue.
+- After an interruption, check the queue. When the session is idle, you can select **Send now**. The server checks events and task receipts. If delivery remains uncertain, the message shows **Unknown** and will not be resent automatically. Check the conversation and tasks before asking for another generation.
+- To rewrite a sent message, clear the remaining pending messages first, then select **Stop and continue from here**. ArcReel tries to fork immediately before that message. If the engine cannot fork at that exact point, a new session receives only a text summary of the earlier conversation and your replacement message. The original session stays available for reading. Existing generation tasks remain accessible and are neither cancelled nor resubmitted.
 
 ### CLI Detection and Managed Installation {#cli-lifecycle}
 
@@ -57,6 +65,10 @@ To preserve sign-in state across container rebuilds, mount the per-engine state 
 ## 3. Unified MCP Server Registry {#mcp-registry}
 
 Every embedded session automatically mounts the built-in `arcreel` loopback Streamable HTTP MCP server (listening on `127.0.0.1` only, authenticated via revocable `Authorization: Bearer` headers), sharing the exact same single-source Agent toolset and unified async batch-handle contract with external `/mcp`.
+
+Both hosts show the same risk information for shared tools. MCP annotations identify read-only and destructive operations. Tool descriptions distinguish edits from paid generation. A batch takes the highest risk of its operations. The external host decides which calls to allow.
+
+If you have saved permission rules, review them after upgrading. Use `preview_video_generation` to check a quote and `submit_video_generation` to submit a paid batch. Use `create_timeline`, `rename_timeline`, `restore_timeline_revision` and `delete_timeline` to manage timelines. Rules for the old names `generate_videos` and `manage_timeline` do not apply to these tools.
 
 Under Settings → MCP Services, you can register and toggle third-party MCP servers once and share them across all embedded engines:
 

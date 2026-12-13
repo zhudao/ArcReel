@@ -33,6 +33,7 @@ from lib.generation.generation_queue import (
     get_generation_queue,
     without_reference_video_execution_identity,
 )
+from lib.generation.request_identity import video_request_components
 from lib.generation.video_request_facts import (
     DEFAULT_PLANNED_DURATION_SECONDS,
     VideoRequestFacts,
@@ -79,7 +80,8 @@ from lib.script.reference_video.units import reference_video_bucket
 from lib.script.reference_video.voice_settings import VoiceRenderSettings
 from lib.script.script_editor import ScriptEditError
 from lib.script.script_models import ReferenceResource, is_pending_authoring
-from lib.speech.speech_artifact_provenance import build_video_duration_basis
+from lib.speech.character_voice import character_voice_binding
+from lib.speech.speech_artifact_provenance import build_video_duration_basis, with_staged_reference_audio
 from lib.speech.speech_composition import admit_script_unit, video_unit_replan_problems
 from server.services.currency.video_artifact_currency import (
     VideoArtifactCommitter,
@@ -331,7 +333,22 @@ async def execute_reference_video_task(
         resolved_assets = resolve_reference_assets(project, project_path, unit)
         asset_availability = CurrentReferenceAssets(project_path, project)
         hydration = hydrate_reference_assets(declared_references, resolved_assets, asset_availability)
-        return project, project_path, script, unit, script_input, resolved_assets, asset_availability, hydration
+        request_components = (
+            video_request_components(project_path, project, unit, "video_units", resource_id)
+            if task_id is not None
+            else None
+        )
+        return (
+            project,
+            project_path,
+            script,
+            unit,
+            script_input,
+            resolved_assets,
+            asset_availability,
+            hydration,
+            request_components,
+        )
 
     (
         project,
@@ -342,6 +359,7 @@ async def execute_reference_video_task(
         resolved_assets,
         asset_availability,
         hydration,
+        request_components,
     ) = await run_sync_transaction(_load)
 
     execution_generation_type = reference_video_bucket(
@@ -452,6 +470,7 @@ async def execute_reference_video_task(
             )
         )
     if task_id is not None:
+        assert request_components is not None
         artifact_episode = script_input.episode
         artifact_speech_preparation = admit_script_unit("video_units", unit).preparation
         artifact_duration_basis = build_video_duration_basis(effective_duration)
@@ -559,13 +578,19 @@ async def execute_reference_video_task(
                     reference_digests=staged_image_digests,
                 )
             )
+            staged_audio = dict(zip(audio_names, staged_audio_paths, strict=True))
             artifact_speech = await asyncio.to_thread(
                 freeze_video_speech_facts,
                 artifact_speech_preparation,
                 characters=project.get("characters"),
                 include_voice_styles=not voice_settings.is_silent,
-                reference_audio_paths=dict(zip(audio_names, staged_audio_paths, strict=True)),
+                reference_audio_paths=staged_audio,
             )
+            if staged_audio and character_voice_binding(project) == "reference_audio":
+                request_components = replace(
+                    request_components,
+                    speech=with_staged_reference_audio(request_components.speech, artifact_speech.basis),
+                )
             artifact_video_basis = compose_video_artifact_basis(
                 visual=artifact_visual_basis,
                 speech=artifact_speech.basis,
@@ -621,9 +646,7 @@ async def execute_reference_video_task(
                 )
                 checkpoint = await asyncio.to_thread(_build_checkpoint)
                 await get_generation_queue().persist_execution_checkpoint(
-                    task_id,
-                    checkpoint.to_dict(),
-                    checkpoint.provider_id,
+                    checkpoint, project=project, request_basis=request_components.compose().digest
                 )
                 return checkpoint_version_metadata(checkpoint)
 

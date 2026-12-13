@@ -27,6 +27,7 @@ export type ResourceKind =
   | "grid"
   | "text_episode_script"
   | "text_episode_plan"
+  | "text_script_writing"
   | "text_script_plan";
 
 export type ImageEditResourceKind = Extract<
@@ -273,9 +274,7 @@ function mergeRow(s: TaskRows, row: TaskItem) {
 
 function hasNewReferenceOutput(row: TaskItem, previous: TaskItem | undefined): boolean {
   return (
-    (row.task_type === "reference_video" ||
-      row.task_type === "tts" ||
-      row.task_type === "text_episode_script") &&
+    (row.task_type === "reference_video" || row.task_type === "tts") &&
     row.status === "succeeded" &&
     previous?.status !== "succeeded"
   );
@@ -541,7 +540,7 @@ export function isOccupyingStatus(status: TaskStatus): boolean {
   return status === "queued" || status === "running";
 }
 
-export const SCRIPT_PLAN_TASK_TYPES: ReadonlySet<string> = new Set([
+const SCRIPT_PLAN_TASK_TYPES: ReadonlySet<string> = new Set([
   "text_drama_script_plan",
   "text_narration_script_plan",
   "text_reference_script_plan",

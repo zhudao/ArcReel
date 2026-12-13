@@ -28,6 +28,7 @@ from lib.project import deleted_projects
 from lib.project.asset_fingerprints import compute_asset_fingerprints
 from lib.project.project_change_hints import project_change_source
 from lib.project.project_manager import get_project_manager
+from lib.project.project_summary import ProjectSummaryService
 from lib.prompts.style_templates import is_known_template, resolve_template_prompt
 from lib.script.script_references import annotate_derivative_references
 from lib.speech.narration_config import (
@@ -37,9 +38,6 @@ from lib.speech.narration_config import (
     NarrationConfigError,
 )
 from lib.speech.speech_rate import SPEECH_RATE_FIELD
-from lib.workflow.workflow_state import (
-    WorkflowStateService,
-)
 from server.http.auth import CurrentUser, reject_embedded_agent
 from server.http.dependencies import ProjectReads, require_project_migration_ok
 from server.http.i18n import Translator
@@ -58,7 +56,6 @@ from server.routers.projects.schemas import (
     MoveScriptItemRequest,
     RegisteredCount,
     UpdateEpisodeRequest,
-    UpdateEpisodeSourceRequest,
     UpdateOverviewRequest,
     UpdateProjectRequest,
     UpdateSceneRequest,
@@ -78,9 +75,9 @@ from server.routers.projects.script_routes import (
     script_revision,
 )
 from server.routers.projects.workspace_routes import (
-    WorkflowStateServiceDep,
+    ProjectSummaryServiceDep,
+    get_project_summary_service,
     get_video_capabilities,
-    get_workflow_state_service,
     merge_episode_summaries,
     project_status_payload,
 )
@@ -131,7 +128,7 @@ _NO_ACTIVITY = datetime.min.replace(tzinfo=UTC)
 
 
 @router.get("/projects")
-async def list_projects(summaries: WorkflowStateServiceDep, _t: Translator):
+async def list_projects(summaries: ProjectSummaryServiceDep, _t: Translator):
     """列出所有项目，最近有活动的在前。"""
 
     def _sync():
@@ -330,7 +327,7 @@ async def create_project(
 async def get_project(
     name: str,
     _t: Translator,
-    summaries: WorkflowStateServiceDep,
+    summaries: ProjectSummaryServiceDep,
     current_user: CurrentUser,
     coalescer: ProjectReads,
 ):
@@ -377,7 +374,7 @@ async def get_project(
                 name,
                 current_user.id,
                 current_user.role,
-                id(summaries.pm if type(summaries) is WorkflowStateService else summaries),
+                id(summaries.pm if type(summaries) is ProjectSummaryService else summaries),
             ),
             lambda: run_sync_transaction(_sync),
         )
@@ -401,7 +398,6 @@ async def update_project(name: str, req: UpdateProjectRequest, _t: Translator):
             patch=patch,
             episodes_patch=episodes_patch,
             change_source="webui",
-            brief_null_as_empty=True,
         )
         return {"success": True, "project": result.project}
     except FileNotFoundError as exc:
@@ -484,7 +480,6 @@ __all__ = [
     "MoveScriptItemRequest",
     "RegisteredCount",
     "UpdateEpisodeRequest",
-    "UpdateEpisodeSourceRequest",
     "UpdateOverviewRequest",
     "UpdateProjectRequest",
     "UpdateSceneRequest",
@@ -495,10 +490,10 @@ __all__ = [
     "WorkspaceSummary",
     "export_project_archive",
     "get_archive_service",
+    "get_project_summary_service",
     "get_script_batch_editor",
     "get_script_batch_editor_factory",
     "get_video_capabilities",
-    "get_workflow_state_service",
     "preview_script_item_prompts",
     "purge_deleted_project",
     "router",

@@ -13,7 +13,7 @@ export interface RegionTriageEntry {
 }
 
 export const REGION_TRIAGE_MANIFEST = {
-  // Protected non-workbench contracts (16 specs)
+  // Protected contracts (16 non-workbench specs + the new Studio Glass workbench)
   "agent-access.spec.ts": {
     tier: "protected",
     reason: "外部 Agent 接入与访问令牌管理（非工作台全局设置契约）",
@@ -78,12 +78,12 @@ export const REGION_TRIAGE_MANIFEST = {
     tier: "protected",
     reason: "全局使用记录、费用明细与 Agent 会话统计契约",
   },
-
-  // Frozen legacy workbench layout/DOM specs for B-line retirement (26 specs)
-  "ad-project.spec.ts": {
-    tier: "frozen-workbench",
-    reason: "绑定旧工作台广告项目概览、故事设定与商品画布 DOM（待 B 线重写同步退场）",
+  "studio-workbench.spec.ts": {
+    tier: "protected",
+    reason: "新工作台（Studio Glass）壳层布局矩阵、让位顺序与断点、切集只加载本集投影契约",
   },
+
+  // Frozen legacy workbench layout/DOM specs for B-line retirement
   "agent-composer.spec.ts": {
     tier: "frozen-workbench",
     reason: "绑定旧工作台 Agent 副手抽屉输入区布局（待 B 线重写同步退场）",
@@ -123,10 +123,6 @@ export const REGION_TRIAGE_MANIFEST = {
   "episode-page.spec.ts": {
     tier: "frozen-workbench",
     reason: "绑定旧集页页头与视口布局契约（待 B 线重写同步退场）",
-  },
-  "episodes.spec.ts": {
-    tier: "frozen-workbench",
-    reason: "绑定旧工作台分集列表视图布局（待 B 线重写同步退场）",
   },
   "export.spec.ts": {
     tier: "frozen-workbench",

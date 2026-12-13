@@ -52,7 +52,9 @@ flowchart TB
 | 设置页深链和返回目标 | `frontend/src/app-routes.ts` 与 `components/shared/page-shell/return-to.ts`；项目设置仅恢复同一项目进入前的工作台位置（无匹配记录时返回当前项目首页），项目文件分页在 `components/pages/project-settings/files/`，旧的项目 `/files` 地址只做重定向 |
 | 项目刷新和配置问题 | `frontend/src/stores/projects-store.ts` 负责合并刷新，写入操作后通过 `components/canvas/shared/refreshAfterWrite.ts` 触发刷新；`frontend/src/stores/config-status-store.ts` 按设置分区提供配置问题状态。 |
 
-工作台首屏接口 `GET /api/v1/projects/{name}/workspace` 返回项目账本、逐集摘要和资产指纹。摘要采用 `currency: "registered"` 口径，按产物清单登记与文件在场统计可用产物，单独报告待重新规划的视频单元数，不返回各集脚本正文，也不做全项目产物时效比对或全项目脚本衍生引用扫描；单集脚本与资产图时效由相应详情接口按需读取。旧项目详情接口 `GET /api/v1/projects/{name}` 在过渡期保留兼容，仍返回全项目脚本正文、按生成依据逐件核验（`verified`）的摘要计数与全项目衍生引用标注；在大项目上开销显著高于 `/workspace`，新调用方应优先使用 `/workspace` 配合单集与资产按需接口。直接打开分集页时，工作台并行读取项目账本和该集的默认脚本。脚本请求携带 `X-ArcReel-Optional-Read: 1` 时，文件缺失返回 HTTP 200 和 JSON `null`；普通读取缺失文件返回 404。为避免订阅建立前的跨会话写入遗漏，首屏请求可用 `X-ArcReel-Script-Version: include` 同时获取文件标识；同时携带可选读取头且文件缺失时，标识为 `missing`。事件流请求携带 `X-ArcReel-Active-Episode` 时，首个 `snapshot.episode_script` 返回对应集号、绑定文件名和文件标识。工作台核对标识后才使用推测读取的正文。订阅迟到时，`X-ArcReel-Script-Version: only` 只查询目标文件标识。确认脚本规划成功后，工作台重新读取该集摘要，并按最新状态加载正式脚本。资产页可用 `asset-sheets/status?include=derivative_references` 查询衍生引用，读取不完整且未找到引用时返回 `referenced: null`。
+工作台首屏接口 `GET /api/v1/projects/{name}/workspace` 返回项目账本、逐集摘要和资产指纹。摘要采用 `currency: "registered"` 口径，按产物清单登记与文件在场统计可用产物，单独报告待重新规划的视频单元数，不返回各集脚本正文，也不做全项目产物时效比对或全项目脚本衍生引用扫描；单集脚本与资产图时效由相应详情接口按需读取。旧项目详情接口 `GET /api/v1/projects/{name}` 在过渡期保留兼容，仍返回全项目脚本正文、按生成依据逐件核验（`verified`）的摘要计数与全项目衍生引用标注；在大项目上开销显著高于 `/workspace`，新调用方应优先使用 `/workspace` 配合单集与资产按需接口。直接打开分集页时，工作台并行读取项目账本和该集的默认脚本。脚本请求携带 `X-ArcReel-Optional-Read: 1` 时，文件缺失返回 HTTP 200 和 JSON `null`；普通读取缺失文件返回 404。为避免订阅建立前的跨会话写入遗漏，首屏请求可用 `X-ArcReel-Script-Version: include` 同时获取文件标识；同时携带可选读取头且文件缺失时，标识为 `missing`。事件流请求携带 `X-ArcReel-Active-Episode` 时，首个 `snapshot.episode_script` 返回对应集号、绑定文件名和文件标识。工作台核对标识后才使用推测读取的正文。订阅迟到时，`X-ArcReel-Script-Version: only` 只查询目标文件标识。资产页可用 `asset-sheets/status?include=derivative_references` 查询衍生引用，读取不完整且未找到引用时返回 `referenced: null`。
+
+工作台每个页面实例生成独立的窗口标识，写入时通过 `X-ArcReel-Window-Id` 发送。项目 SSE 的 `changes` 事件用 `origin.kind` 区分工作台（`webui`，可带 `window_id`）、Agent（`agent`，含 `session_id`）、外部 MCP（`mcp`）和后台任务（`worker`，可带 `task_id`）。无法确定唯一来源时使用 `unknown`。每项变更可通过 `fields` 列出变化字段，通过 `target` 携带项目内的对象类型、稳定 ID 和可选版本。镜头用 `shot_id` 定位，镜号仅供显示。工作台按影响范围刷新，跳过本窗口写入的变更通知。后台更新保留当前视图和选中项，用户点击通知后才打开目标。
 
 单集变更时，客户端通过可重复的 `episodes` 查询参数读取指定集。响应中的 `project.episodes` 仍是完整分集清单，`summary.episodes` 与 `asset_fingerprints` 仅覆盖指定集，`summary.episodes_summary` 为 `null`，客户端合并摘要行后重新统计全项目进度。冷开工作台首页时，客户端可先带 `include_episodes=false` 请求首页轻量快照，只读取项目账本、项目级资产计数与广告模式商品图指纹，跳过逐集摘要与全量媒体指纹扫描，待后台全量 `/workspace` 返回后再补齐分集摘要；`include_episodes=false` 不能与 `episodes` 同时传入（否则返回 HTTP 400）。
 
@@ -60,9 +62,17 @@ flowchart TB
 
 展开态的分镜列表（`ShotList`）与视频单元列表（`UnitList`）在首行直接展示完整稳定条目 ID（如 `E1S01`、`E1U1`，超长 ID 在行内安全折行），状态徽标与时长同处元数据行，便于创作者在调整顺序后仍能准确向 Agent 指认目标条目；其中分镜列表保留分镜图缩略图但移除叠在缩略图上的位置角标，视频单元列表不显示缩略图并移除行首位置角标。两处列表共用 `frontend/src/utils/episode-item.ts` 的 `matchesEpisodeItemSearch` 执行搜索：输入先去首尾空白并转小写，纯数字查询按当前顺序位置精确匹配或匹配正文，非纯数字查询匹配稳定 ID 子串或正文。详情页头、折叠索引栏、剪辑时间线轨道及跨视图条目引用仍沿用当前位置展示规则。
 
-制作状态 `GET /api/v1/projects/{name}/workflow-status`、制作计划 `POST /api/v1/projects/{name}/workflow-plan` 及内嵌 Agent 与远程 MCP 共用的 `get_workflow_plan` 工具均使用 `schema_version: 3`。其中 `artifacts.asset_sheets`、引用资产计数、资产步骤与活跃资产任务仅覆盖目标集正式脚本直接引用的项目资产（无目标集、无可用脚本或无已登记引用时为空；仅为衍生准入读取但未被脚本直接引用的角色本体不并入 `artifacts.asset_sheets`）；全项目资产图状态由 `GET /api/v1/projects/{name}/asset-sheets/status` 提供。逐集下一步接口 `GET /api/v1/projects/{name}/workflow-status/episodes` 支持游标分页与按集查询：省略参数时按分集账本顺序每页最多返回 32 集，可取响应中的 `next_cursor` 传入 `cursor` 续读（末页为 `null`）；也可通过可重复的 `episodes` 查询参数一次指定 1～32 个互异正整数集号。未知集号、过期或非法游标，或同时传入 `episodes` 与 `cursor` 时返回 HTTP 400。已完成集跳过详细下一步规划，`episode_complete` 为 `true` 且 `next_action` 为 `null`。
+工作台通过 `GET /api/v1/projects/{name}/pending-items` 读取待处理清单。内嵌 Agent、只读审查会话和外部 MCP 客户端通过 `get_pending_items` 读取同一份 `pending_items`。服务端按脚本、资产、分镜、剪辑排序。每项包含所属阶段、原因、建议动作和定位目标。镜号只供显示，缺稿等分集事项的镜号为 `null`。这些建议不影响保存。
 
-`workflow-status`、`workflow-status/episodes`、`workflow-plan`、`workspace`、旧 `GET /api/v1/projects/{name}`、`cost-estimate` 与 Agent 工具 `get_workflow_plan` 在服务层共用 `RequestCoalescer` 合并在途只读请求：同一键同时最多保持 1 个执行位和 1 个等待位，并发请求共享未本地化的领域快照，仅在 HTTP 边界按请求语言渲染，不做跨请求结果缓存。
+内嵌与外部 MCP 宿主通过 `get_project_content` 读取项目账本，通过 `get_episode_script` 读取正式脚本与修订号。`patch_episode_script` 按该修订号原子提交操作。分集规划和剪辑新建分别检查自己的输入。
+
+本集原文由 `GET /episodes/{episode}/source` 或 `get_episode_source` 返回。`PUT` 同一路径或调用 `edit_source_text` 时，整段 `text`、局部 `replacements` 与类型 `source_kind` 都要携带实际读取的 `revision`。服务端在项目锁内核对，过期时 Web 返回 409。原文只存当前稿，和正式脚本各用自己的修订标识。`GET /whole-source` 返回下一份余段和切分基线。手动 `POST /whole-source/cut` 在 `revision` 对应的余段上按 Unicode 码点指定不含终点的 `end`。模型续切也在同一锁内核对进度并追加新集。
+
+单集脚本的修订号是递增的正整数。项目接口以 `/api/v1/projects/{name}` 为前缀。`GET /scripts/{file}` 返回正文和 `revision`。`POST /script-edits` 将实际读到的编号作为 `expected_revision`，单镜接口和 MCP 使用 `base_revision`。写锁内核对镜号和插入位置，省略 `after_id` 或传 `null` 都插在开头。不同镜头的修改可以并发提交。修改后又改回原文也算改动。冲突时 HTTP 返回 409，整批不写入，响应中的 `revision` 和 `changes` 用于核对变更。
+
+`GET /scripts/{file}/history` 和 `get_episode_script(history=true)` 返回修订列表。传 `revision` 可读取对应的完整快照。单独提交 `undo`、`undo_generation` 或 `restore` 时，操作中的 `revision` 指定目标版本。整版恢复要求基准仍是最新版。每集保留最近 200 版，另保留迁入的历史、恢复过的来源版本和在途任务仍引用的版本。
+
+`workspace` 和旧 `GET /api/v1/projects/{name}` 在服务层共用 `RequestCoalescer` 合并在途只读请求：同一键同时最多保持 1 个执行位和 1 个等待位，并发请求共享未本地化的领域快照，仅在 HTTP 边界按请求语言渲染，不做跨请求结果缓存。
 
 ### 编辑单元与离开拦截 {#edit-unit-and-leave-guard}
 
@@ -99,6 +109,17 @@ flowchart TB
 
 `lib/generation/` 负责持久化生成任务并调度执行。生成 Worker 按供应商分别限制图像、视频和音频并发。文本任务共享进程级额度，最多同时执行 16 条，每轮最多认领 4 条，其余任务保持排队并可取消。任务行在执行时记录实际解析的文本供应商。本地渲染独占一条串行车道。任务进入终态后会驱动项目状态同步更新。
 
+Web 通过项目下的 `POST generation/estimate` 估算费用，通过 `POST generation/submit` 提交。MCP 对应 `estimate_generation` 和 `submit_generation`。两端共用请求结构。用 `action` 选择设定图（`asset`）、分镜图（`storyboard`）或视频（`video`），用 `scope` 指定范围。
+
+- 单项（`single`）在 `unit_ids` 中指定一个目标。批量（`batch`）可以指定多个目标。分镜图和视频都要提供 `episode_id`。默认只补缺失，点名重做时传 `force: true`。设定图批量不点名时覆盖全项目，传 `asset_type` 只覆盖这一类。
+- 导出补片（`export`）传 `action: video` 和 `timeline_id`。服务端按片段列出 `gaps`，同一镜头只估算和提交一次。
+
+估算只读，返回可执行的 `targets`、带原因的 `skipped`、按币种汇总的 `estimated_cost` 和价格未知的目标数 `unpriced_count`。合计只含已知价格。提交时重新读取当前输入和模型，无需提供报价。
+
+参考生视频需要调整到模型支持的时长档位时，未确认的镜头列在 `skipped` 中。`request_duration_seconds` 是建议的档位秒数，该镜头的估算金额单独列出，不计入本次合计。创作者确认后，按镜号传入 `confirmed_request_durations`。整批使用同一档位时也可以传 `confirmed_request_duration_seconds`，单镜设置优先。
+
+提交后立即返回 `generation_batch.batch_id` 和逐目标回执 `members[].receipt`。新建（`submitted`）和复用在途任务（`existing`）都附带任务行。同一目标有不同输入的在途任务时，`conflict` 表示本次未提交，`problem.params.task_id` 指向已有任务。任务结束后可以主动重做。
+
 客户端可通过 `GET /api/v1/tasks/active` 获取正在排队或执行的任务。传入可选查询参数 `project_name` 可限定项目，也可使用 `GET /api/v1/projects/{project_name}/tasks/active`。响应包含 `items` 和 `truncated`。可见的活跃任务超过 5000 条时，返回 5000 条且将 `truncated` 设为 `true`。最近任务列表继续按更新时间分页。
 
 `POST /api/v1/tasks/lookup` 接收 `task_ids` 字符串数组和可选的 `project_name`。同一 ID 只处理一次，超过 200 个不同 ID 时返回 HTTP 400。响应中的 `items` 使用单条任务详情的可见范围及本地化规则，`missing_ids` 包含不存在或超出查询范围的 ID。任务行的 `updated_at` 使用带微秒的 UTC ISO 8601 时间，重试下载回到执行中时，时间严格晚于失败行。参见 [ADR 0010](https://github.com/ArcReel/ArcReel/blob/main/docs/adr/0010-generation-batch-receipts.md)。
@@ -133,6 +154,8 @@ flowchart TB
 在途生成任务可能因超时或进程在宽限期外终止而中断。服务停机时不主动取消超时的在途任务；重启后，仍处于运行中、已记录供应商任务号、执行检查点有效且调用通道支持续查的视频任务会自动继续轮询并取回原结果，其余中断的在途任务则标记为失败，由创作者决定是否重试。恢复实现见 `lib/generation/restart_recovery.py`，线程写入和落账的取消约束见[后端规范](https://github.com/ArcReel/ArcReel/blob/main/docs/standards/backend.md)。试生成与 Agent 会话另有各自的取消入口。参见 [ADR 0011](https://github.com/ArcReel/ArcReel/blob/main/docs/adr/0011-generation-recovery.md)。
 
 ### 用量和费用 {#usage-and-cost}
+
+只读工具 `get_project_cost` 默认汇总当前项目已结束的生成与 Agent 调用，传 `view="usage"` 可分页查明细。
 
 调用通道和 Agent 引擎按实际请求报告用量。1.0 的用量视图按模型目录中的 API 价格估算费用，订阅内用量不计入金额。查不到价格时仍可生成。参见 [ADR 0016](https://github.com/ArcReel/ArcReel/blob/main/docs/adr/0016-usage-and-api-estimates.md)。
 

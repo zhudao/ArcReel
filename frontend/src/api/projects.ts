@@ -3,6 +3,7 @@ import type {
   ProjectData,
   ProjectSummary,
   WorkspaceResponse,
+  PendingItem,
   ImportConflictPolicy,
   ImportProjectResponse,
   ExportDiagnostics,
@@ -18,7 +19,7 @@ import type {
   ProjectEventSnapshotPayload,
   ProjectDeletedPayload,
   TaskProgress,
-  AssistantSessionResumedPayload,
+  AssistantSessionActivityPayload,
 } from "@/types";
 import type {
   PresentationReadModel,
@@ -46,7 +47,6 @@ import type {
   TimelineNarration,
 } from "@/types/edit-timeline";
 import type {
-  SourceFileChangeResponse,
   SourceKind,
 } from "@/types/projects/episodes-view";
 import i18n from "@/i18n";
@@ -84,6 +84,18 @@ export type FileUrlWidth = 160 | 320 | 640 | 1280;
 
 export interface FileUrlOptions {
   width?: FileUrlWidth;
+}
+
+function parseSessionActivity(
+  payload: Record<string, unknown>,
+  projectName: string,
+): AssistantSessionActivityPayload | null {
+  const { project_name, session_id, status, attention, resumed } = payload;
+  if (project_name !== projectName || typeof session_id !== "string" || !session_id.trim()) return null;
+  if (status !== "idle" && status !== "running" && status !== "completed" && status !== "error" && status !== "interrupted") return null;
+  if (attention !== null && attention !== "approval" && attention !== "question") return null;
+  if (typeof resumed !== "boolean") return null;
+  return { project_name, session_id, status, attention, resumed };
 }
 
 function versionsResourcePath(projectName: string, resourceType: string, resourceId: string): string {
@@ -161,6 +173,10 @@ export const projectsApi = {
       method: "POST",
       body: JSON.stringify(payload),
     });
+  },
+
+  async getPendingItems(name: string, signal?: AbortSignal): Promise<{ pending_items: PendingItem[] }> {
+    return apiTransport.request(`/projects/${encodeURIComponent(name)}/pending-items`, { signal });
   },
 
   async getWorkspace(
@@ -555,21 +571,17 @@ export const projectsApi = {
     options: {
       onConflict?: "fail" | "replace" | "rename";
       role?: "whole_source" | "episode";
-      insertAt?: number;
       sourceKind?: SourceKind;
-      revision?: string;
       signal?: AbortSignal;
     } = {}
   ): Promise<{
     success: boolean;
     path?: string;
-    status?: SourceFileChangeResponse["status"];
-    impact?: SourceFileChangeResponse["impact"];
-    revision?: string;
     url?: string;
     filename?: string;
     episode?: number;
     normalized?: boolean;
+    overview_error?: string;
     original_kept?: boolean;
     original_filename?: string;
     used_encoding?: string | null;
@@ -586,14 +598,8 @@ export const projectsApi = {
     if (uploadType === "source" && options.role) {
       qsParts.push(`role=${encodeURIComponent(options.role)}`);
     }
-    if (uploadType === "source" && options.insertAt !== undefined) {
-      qsParts.push(`insert_at=${options.insertAt}`);
-    }
     if (uploadType === "source" && options.sourceKind) {
       qsParts.push(`source_kind=${options.sourceKind}`);
-    }
-    if (uploadType === "source" && options.revision) {
-      qsParts.push(`revision=${encodeURIComponent(options.revision)}`);
     }
     const qs = qsParts.join("&");
     const url = `/projects/${encodeURIComponent(projectName)}/upload/${uploadType}${qs ? "?" + qs : ""}`;
@@ -626,13 +632,11 @@ export const projectsApi = {
     return (await response.json()) as {
       success: boolean;
       path?: string;
-      status?: SourceFileChangeResponse["status"];
-      impact?: SourceFileChangeResponse["impact"];
-      revision?: string;
       url: string;
       filename?: string;
       normalized?: boolean;
-      original_kept?: boolean;
+      overview_error?: string;
+    original_kept?: boolean;
       original_filename?: string;
       used_encoding?: string | null;
       chapter_count?: number;
@@ -722,9 +726,11 @@ export const projectsApi = {
           case "task_progress":
             options.onTaskProgress?.(payload as unknown as TaskProgress);
             break;
-          case "assistant_session_resumed":
-            options.onAssistantSessionResumed?.(payload as unknown as AssistantSessionResumedPayload);
+          case "assistant_session_activity": {
+            const activity = parseSessionActivity(payload, options.projectName);
+            if (activity) options.onAssistantSessionActivity?.(activity);
             break;
+          }
           default:
             break;
         }

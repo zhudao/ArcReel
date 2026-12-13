@@ -181,7 +181,7 @@ A scanned PDF with no extractable text cannot be used directly and must go throu
 
 Start with Production Status in the episode and any failed tasks. Follow the workspace messages to clear prerequisites:
 
-1. In Narration or Drama, confirm the script plan first. Edit an existing formal script on the timeline. To replace it with a new plan, confirm that plan again.
+1. Check whether the episode has a script. Start with a blank script or edit the existing one.
 2. Check the assets referenced in the script and their required asset sheets. Storyboard to Video also needs a usable storyboard image.
 3. Wait for queued or running tasks. If a task failed, open its details and fix the input or configuration it identifies.
 
@@ -191,7 +191,7 @@ See [Production Stages](./workflows.md#production-stages) for what to review at 
 
 Image, video, and audio jobs use independent task channels. Only queued tasks can be canceled. Once a task starts running, it can no longer be canceled: the provider call already sent runs to completion and its result is saved as an artifact, so the cost already incurred is not wasted. If you are not satisfied with the result, switch back to an earlier version in the version history or regenerate. If you cancel a task with dependencies, the UI lists the queued downstream tasks that will be canceled with it.
 
-Long-text tasks such as episode planning, script planning, and prompt authoring show live waiting phases and elapsed time while running. If a task reaches the local wait limit, ArcReel stops waiting locally and warns that the provider may still complete and charge for the request—check the result before retrying.
+Long-text tasks such as episode planning show live waiting phases and elapsed time while running. If a task reaches the local wait limit, ArcReel stops waiting locally and warns that the provider may still complete and charge for the request—check the result before retrying.
 
 The task panel does not have one retry button that works for every task type. After a failure, expand the error details, correct the configuration or input, then regenerate from the corresponding asset, storyboard, or video action. Do not click Generate repeatedly before understanding the cause.
 
@@ -246,13 +246,13 @@ Built-in speech from the video model, character reference audio, and voice-over 
 
 ### Where can I view costs and Tokens? How can I control spending? {#view-and-control-cost}
 
-The project overview estimates image, video, and audio costs. Spent also includes reference costs for metered text and Agent calls. If text generation fails, any usage already metered and priced still counts. In Settings → Usage Records, filter by time range and provider to inspect individual calls: **Pay-as-you-go** (`metered`) calls roll into cash reference spend totals, while **Plan / Subscription** (`subscription`, including OAuth subscriptions and plan API keys) calls display as "Included in plan" and are summarized separately by currency as API-equivalent reference estimates without counting toward cash spend. If you enable over-quota postpaid billing in a provider console (such as Ark Agent Plan), calls beyond the plan quota are still billed separately by the provider; see [Provider and Model Configuration · Subscription Plan Billing](./providers.md#capability-matrix).
+Project usage totals include finished generation and Agent calls. If text generation fails, any usage already metered and priced still counts. In Settings → Usage Records, filter by time range and provider to inspect individual calls: **Pay-as-you-go** (`metered`) calls roll into cash reference spend totals, while **Plan / Subscription** (`subscription`, including OAuth subscriptions and plan API keys) calls display as "Included in plan" and are summarized separately by currency as API-equivalent reference estimates without counting toward cash spend. If you enable over-quota postpaid billing in a provider console (such as Ark Agent Plan), calls beyond the plan quota are still billed separately by the provider; see [Provider and Model Configuration · Subscription Plan Billing](./providers.md#capability-matrix).
 
-Estimates are based on the current model's declared prices and the project structure; they are not the provider's final bill. When a metered call maps to no known model in the model catalog, returns no usage, or has no applicable unit price, it is recorded as "Unpriced" and left out of the totals; subscription calls are never marked "Unpriced". Review different currencies separately instead of adding them together. The provider bill is the source of truth for the final amount.
+Estimates use the model's rates for the eligible targets in the current operation. You can still submit when the price is unknown. When a metered call maps to no known model in the model catalog, returns no usage, or has no applicable unit price, it is recorded as "Unpriced" and left out of the totals; subscription calls are never marked "Unpriced". Review different currencies separately instead of adding them together. The provider bill is the source of truth for the final amount.
 
 Validate the model, prompts, and reference-image results with a few shots before batch generation. Review each stage before proceeding to prevent an asset error from causing widespread rework. After a generation timeout, check the provider console for an existing task and avoid repeated retries.
 
-There is no fixed “price per minute” that applies to every project. Evaluate costs using the project estimate, actual call details, and provider bill.
+There is no fixed “price per minute” that applies to every project. Evaluate costs using estimates for individual operations, actual call details, and provider bill.
 
 ### Can I recover content I deleted by mistake? {#recover-deleted-content}
 

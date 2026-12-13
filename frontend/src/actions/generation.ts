@@ -8,12 +8,11 @@ import type {
   AssetSheetBatchScope,
   AssetSheetBatchSubmitted,
   AuthorPromptsRequest,
-  PlanningGap,
   PlanScriptRequest,
-  GenerateAdScriptRequest,
   ReferenceBatchAdmission,
   ReferenceBatchGenerateRequest,
   ReferenceGenerationRequestOptions,
+  SingleTaskSubmission,
   StoryboardBatchKind,
   StoryboardBatchSubmitted,
 } from "@/types";
@@ -25,6 +24,7 @@ import {
 } from "@/stores/tasks-store";
 import { episodeItemLabel } from "@/utils/episode-display";
 import { findEpisodeItem, isLocatableItemId } from "@/utils/episode-item";
+import { submittedTask, TaskSubmissionError } from "./single-task";
 
 function notifyItemEnqueued(
   projectName: string, itemId: string, deduped: boolean,
@@ -91,13 +91,21 @@ async function submit<T>(
     marks.forEach((m, index) => m.settle(taskIdsOf(res, index)));
     return res;
   } catch (e) {
-    for (const m of marks) m.rollback();
+    // 冲突只等旧任务解除占用，不能把它当作本次提交的结果。
+    const activeId = e instanceof TaskSubmissionError && e.waitForTaskId;
+    for (const m of marks) {
+      if (activeId) m.settle([activeId]);
+      else m.rollback();
+    }
     throw e;
   }
 }
 
-function oneTaskId(res: { task_id: string }): string[] {
-  return [res.task_id];
+function submitSingle(
+  marks: readonly OptimisticHandle[],
+  request: () => Promise<SingleTaskSubmission>,
+) {
+  return submit(marks, async () => submittedTask(await request()), (res) => [res.task_id]);
 }
 
 function manyTaskIds(res: { task_ids: string[] }): string[] {
@@ -118,13 +126,12 @@ function markResourcesByTaskId(
 export async function enqueueStoryboard(
   projectName: string,
   segmentId: string,
-  prompt: string | Record<string, unknown>,
+  prompt: string,
   scriptFile: string,
 ): Promise<EnqueueResult> {
-  const res = await submit(
+  const res = await submitSingle(
     [markResource(projectName, "storyboard", segmentId, "storyboard")],
     () => API.generateStoryboard(projectName, segmentId, prompt, scriptFile),
-    oneTaskId,
   );
   notifyItemEnqueued(projectName, segmentId, res.deduped, "dashboard:storyboard_task_submitted_toast");
   return { taskIds: [res.task_id], deduped: res.deduped };
@@ -133,14 +140,13 @@ export async function enqueueStoryboard(
 export async function enqueueVideo(
   projectName: string,
   segmentId: string,
-  prompt: string | Record<string, unknown>,
+  prompt: string,
   scriptFile: string,
   durationSeconds?: number,
 ): Promise<EnqueueResult> {
-  const res = await submit(
+  const res = await submitSingle(
     [markResource(projectName, "video", segmentId, "video")],
     () => API.generateVideo(projectName, segmentId, prompt, scriptFile, durationSeconds),
-    oneTaskId,
   );
   notifyItemEnqueued(projectName, segmentId, res.deduped, "dashboard:video_task_submitted_toast");
   return { taskIds: [res.task_id], deduped: res.deduped };
@@ -151,10 +157,9 @@ export async function enqueueNarration(
   segmentId: string,
   scriptFile: string,
 ): Promise<EnqueueResult> {
-  const res = await submit(
+  const res = await submitSingle(
     [markResource(projectName, "tts", segmentId, "tts")],
     () => API.generateNarrationAudio(projectName, segmentId, scriptFile),
-    oneTaskId,
   );
   notifyItemEnqueued(projectName, segmentId, res.deduped, "dashboard:narration_task_submitted_toast");
   return { taskIds: [res.task_id], deduped: res.deduped };
@@ -166,12 +171,16 @@ export async function enqueueEpisodeNarration(
 ): Promise<EnqueueResult> {
   const res = await API.generateEpisodeNarrationAudio(projectName, scriptFile);
   markResourcesByTaskId(projectName, "tts", "tts", res.task_ids_by_segment);
-  notifyEnqueued(
-    res.deduped,
-    res.task_ids.length > 0
-      ? i18n.t("dashboard:narration_batch_submitted_toast", { count: res.task_ids.length })
-      : i18n.t("dashboard:narration_batch_none_missing_toast"),
-  );
+  if (!res.success) {
+    useAppStore.getState().pushToast(res.message, "error");
+  } else {
+    notifyEnqueued(
+      res.deduped,
+      res.task_ids.length > 0
+        ? i18n.t("dashboard:narration_batch_submitted_toast", { count: res.task_ids.length })
+        : i18n.t("dashboard:narration_batch_none_missing_toast"),
+    );
+  }
   return { taskIds: res.task_ids, deduped: res.deduped };
 }
 
@@ -179,10 +188,9 @@ export async function enqueueCharacter(
   projectName: string,
   name: string,
 ): Promise<EnqueueResult> {
-  const res = await submit(
+  const res = await submitSingle(
     [markResource(projectName, "character", name, "character")],
     () => API.generateCharacter(projectName, name),
-    oneTaskId,
   );
   notifyEnqueued(res.deduped, i18n.t("dashboard:character_task_submitted_toast", { name }));
   return { taskIds: [res.task_id], deduped: res.deduped };
@@ -194,12 +202,11 @@ export async function enqueueCharacterDerivative(
   derivativeName: string,
 ): Promise<EnqueueResult> {
   const resourceId = derivativeResourceId(characterName, derivativeName);
-  const res = await submit(
+  const res = await submitSingle(
     [markResource(projectName, "character_derivative", resourceId, "character_derivative")],
     () => API.generateCharacterDerivative(projectName, characterName, derivativeName),
-    oneTaskId,
   );
-  notifyEnqueued(res.deduped, res.message);
+  notifyEnqueued(res.deduped, res.message ?? null);
   return { taskIds: [res.task_id], deduped: res.deduped };
 }
 
@@ -209,10 +216,9 @@ export async function enqueueCharacterVoiceSample(
   text: string,
   voice: string,
 ): Promise<EnqueueResult> {
-  const res = await submit(
+  const res = await submitSingle(
     [markResource(projectName, "voice_sample", name, "voice_sample")],
     () => API.generateCharacterVoiceSample(projectName, name, text, voice),
-    oneTaskId,
   );
   notifyEnqueued(res.deduped, i18n.t("dashboard:voice_sample_task_submitted_toast", { name }));
   return { taskIds: [res.task_id], deduped: res.deduped };
@@ -222,10 +228,9 @@ export async function enqueueScene(
   projectName: string,
   name: string,
 ): Promise<EnqueueResult> {
-  const res = await submit(
+  const res = await submitSingle(
     [markResource(projectName, "scene", name, "scene")],
     () => API.generateProjectScene(projectName, name),
-    oneTaskId,
   );
   notifyEnqueued(res.deduped, i18n.t("dashboard:scene_task_submitted_toast", { name }));
   return { taskIds: [res.task_id], deduped: res.deduped };
@@ -235,10 +240,9 @@ export async function enqueueProp(
   projectName: string,
   name: string,
 ): Promise<EnqueueResult> {
-  const res = await submit(
+  const res = await submitSingle(
     [markResource(projectName, "prop", name, "prop")],
     () => API.generateProjectProp(projectName, name),
-    oneTaskId,
   );
   notifyEnqueued(res.deduped, i18n.t("dashboard:prop_task_submitted_toast", { name }));
   return { taskIds: [res.task_id], deduped: res.deduped };
@@ -248,10 +252,9 @@ export async function enqueueProduct(
   projectName: string,
   name: string,
 ): Promise<EnqueueResult> {
-  const res = await submit(
+  const res = await submitSingle(
     [markResource(projectName, "product", name, "product")],
     () => API.generateProjectProduct(projectName, name),
-    oneTaskId,
   );
   notifyEnqueued(res.deduped, i18n.t("dashboard:product_task_submitted_toast", { name }));
   return { taskIds: [res.task_id], deduped: res.deduped };
@@ -266,12 +269,11 @@ export async function enqueueImageEdit(
     scriptFile?: string | null;
   },
 ): Promise<EnqueueResult> {
-  const res = await submit(
+  const res = await submitSingle(
     [markResource(projectName, params.resourceType, params.resourceId, "image_edit")],
     () => API.editImage(projectName, params),
-    oneTaskId,
   );
-  notifyEnqueued(res.deduped, res.message);
+  notifyEnqueued(res.deduped, res.message ?? null);
   return { taskIds: [res.task_id], deduped: res.deduped };
 }
 
@@ -287,7 +289,7 @@ export async function enqueueGrid(
     manyTaskIds,
   );
   markResourcesByTaskId(projectName, "grid", "grid", res.task_ids_by_grid);
-  if (res.blocked?.length) useAppStore.getState().pushToast(res.message, "error");
+  if (!res.success || res.blocked?.length) useAppStore.getState().pushToast(res.message, "error");
   else notifyEnqueued(res.deduped, res.message);
   return { taskIds: res.task_ids, deduped: res.deduped };
 }
@@ -297,13 +299,12 @@ export async function enqueueGridRegenerate(
   gridId: string,
   scriptFile: string | null,
 ): Promise<EnqueueResult> {
-  const res = await submit(
+  const res = await submitSingle(
     [
       markResource(projectName, "grid", gridId, "grid"),
       ...(scriptFile ? [markScriptFile(projectName, "grid", scriptFile)] : []),
     ],
     () => API.regenerateGrid(projectName, gridId),
-    oneTaskId,
   );
   notifyEnqueued(res.deduped, null);
   return { taskIds: [res.task_id], deduped: res.deduped };
@@ -315,10 +316,9 @@ export async function enqueueReferenceVideoUnit(
   unitId: string,
   options: ReferenceGenerationRequestOptions = {},
 ): Promise<EnqueueResult> {
-  const res = await submit(
+  const res = await submitSingle(
     [markResource(projectName, "reference_video", unitId, "reference_video")],
     () => API.generateReferenceVideoUnit(projectName, episode, unitId, options),
-    oneTaskId,
   );
   notifyEnqueued(res.deduped, i18n.t("dashboard:reference_generate_queued"), "info");
   return { taskIds: [res.task_id], deduped: res.deduped };
@@ -498,20 +498,20 @@ export async function enqueueScriptPlan(
   return { taskIds, deduped };
 }
 
-export async function enqueueAdScript(
-  projectName: string,
-  episode: number,
-  request: GenerateAdScriptRequest,
-): Promise<EnqueueResult> {
-  const res = await submit(
-    [markResource(projectName, "text_episode_script", promptAuthoringResourceId(episode), "text_episode_script")],
-    () => API.generateAdScript(projectName, episode, request),
+export async function enqueueScriptWriting({ project, episode, redo }: {
+  project: string;
+  episode: number;
+  redo?: number;
+}): Promise<EnqueueResult> {
+  const kind = "text_script_writing";
+  const { batch } = await submit(
+    [markResource(project, kind, `episode-${episode}`, kind)],
+    () => API.writeScript(project, episode, redo),
     (response) => memberTaskIds(response.batch),
   );
-  const taskIds = memberTaskIds(res.batch);
-  const deduped = res.batch.members.some((member) => member.deduped === true);
-  notifyEnqueued(deduped, i18n.t("dashboard:ad_script_queued"), "info");
-  return { taskIds, deduped };
+  const taskIds = memberTaskIds(batch);
+  if (!taskIds.length) throw new Error(i18n.t("dashboard:reference_batch_enqueue_none_queued_title"));
+  return { taskIds, deduped: batch.members.some((member) => member.deduped === true) };
 }
 
 export const EPISODE_PLANNING_SLOTS = ["episode-planning", "episode-planning-next"] as const;
@@ -519,39 +519,10 @@ export const EPISODE_PLANNING_SLOTS = ["episode-planning", "episode-planning-nex
 export async function enqueueEpisodePlanning(
   projectName: string,
   instructions: string | null,
-  gap: PlanningGap | null = null,
 ): Promise<EnqueueResult> {
   const res = await submit(
     [markResource(projectName, "text_episode_plan", EPISODE_PLANNING_SLOTS[0], "text_episode_plan")],
-    () => API.planEpisodes(projectName, instructions, gap),
-    (response) => memberTaskIds(response.batch),
-  );
-  const taskIds = memberTaskIds(res.batch);
-  const deduped = res.batch.members.some((member) => member.deduped === true);
-  notifyEnqueued(deduped, null);
-  return { taskIds, deduped };
-}
-
-export async function enqueueEpisodeReplan(
-  projectName: string,
-  episode: number,
-  instructions: string | null,
-): Promise<EnqueueResult> {
-  const res = await submit(
-    [markResource(projectName, "text_episode_plan", EPISODE_PLANNING_SLOTS[0], "text_episode_plan")],
-    () => API.startEpisodeReplan(projectName, episode, instructions),
-    (response) => memberTaskIds(response.batch),
-  );
-  const taskIds = memberTaskIds(res.batch);
-  const deduped = res.batch.members.some((member) => member.deduped === true);
-  notifyEnqueued(deduped, null);
-  return { taskIds, deduped };
-}
-
-export async function enqueueEpisodeReplanContinue(projectName: string, candidateId: string): Promise<EnqueueResult> {
-  const res = await submit(
-    [markResource(projectName, "text_episode_plan", EPISODE_PLANNING_SLOTS[0], "text_episode_plan")],
-    () => API.continueEpisodeReplan(projectName, candidateId),
+    () => API.planEpisodes(projectName, instructions),
     (response) => memberTaskIds(response.batch),
   );
   const taskIds = memberTaskIds(res.batch);

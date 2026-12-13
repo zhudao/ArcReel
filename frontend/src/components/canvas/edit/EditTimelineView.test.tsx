@@ -13,6 +13,7 @@ import type {
   EditTimelineReadout,
   EditTimelineSummary,
 } from "@/types/edit-timeline";
+import { createDeferred } from "@/test/deferred";
 import { stubMediaElementPlayback } from "@/test/media-element";
 
 import { ClipInspector } from "./EditTimelineDetails";
@@ -780,6 +781,57 @@ describe("EditTimelineView", () => {
       expect(screen.getByTestId("edit-clip-d1")).toHaveAttribute("aria-pressed", "false");
       expect(playheadSeconds()).toBeCloseTo(3, 1);
       expect(window.location.search).toBe("?view=edit");
+    });
+
+    it("按片段 ID 定位到指定时间线，即使链接的时间点已落到另一片段", async () => {
+      mockTimelines();
+      window.history.replaceState(null, "", "/?view=edit&tl=tl-00000001&clip=d2&t=0");
+
+      renderView();
+
+      await waitFor(() => expect(screen.getByTestId("edit-clip-d2")).toHaveAttribute("aria-pressed", "true"));
+      expect(playheadSeconds()).toBeCloseTo(2, 1);
+      expect(window.location.search).toBe("?view=edit");
+    });
+
+    it("刷新期间打开同一时间线的新片段链接，等新读数到达后再定位", async () => {
+      mockTimelines();
+      renderView();
+      await screen.findByTestId("edit-clip-c1");
+      const pending = createDeferred<EditTimelineReadout>();
+      vi.mocked(API.getEditTimeline).mockReturnValueOnce(pending.promise);
+      act(() => {
+        useProjectsStore.setState({ projectSnapshotRevisions: { demo: 1 } });
+        window.history.pushState(null, "", "/?view=edit&tl=tl-00000002&clip=d2");
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      });
+      expect(screen.getByTestId("edit-clip-c1")).toBeInTheDocument();
+      pending.resolve({ ...OTHER_CUT, timeline: INITIAL_CUT.timeline, revision: 4, latest_revision: 4 });
+      await waitFor(() => expect(screen.getByTestId("edit-clip-d2")).toHaveAttribute("aria-pressed", "true"));
+      expect(playheadSeconds()).toBeCloseTo(2, 1);
+    });
+
+    it("后台刷新失败后打开同一时间线的链接，重试成功才按新读数定位", async () => {
+      mockTimelines();
+      renderView();
+      await screen.findByTestId("edit-clip-c1");
+      const read = vi.mocked(API.getEditTimeline);
+      read.mockRejectedValueOnce(new Error("连接中断"));
+      await act(async () => useProjectsStore.setState({ projectSnapshotRevisions: { demo: 1 } }));
+      expect(screen.getByTestId("edit-clip-c1")).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+      act(() => {
+        window.history.pushState(null, "", "/?view=edit&tl=tl-00000002&clip=d2");
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      });
+      expect(screen.getByRole("alert")).toHaveTextContent("连接中断");
+      expect(window.location.search).toBe("?view=edit");
+      read.mockResolvedValueOnce({ ...OTHER_CUT, timeline: INITIAL_CUT.timeline, revision: 4, latest_revision: 4 });
+      fireEvent.click(screen.getByRole("button", { name: "重试" }));
+      await waitFor(() => expect(screen.getByTestId("edit-clip-d2")).toHaveAttribute("aria-pressed", "true"));
+      expect(playheadSeconds()).toBeCloseTo(2, 1);
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     });
 
     it("只带时间点时在当前剪辑时间线上定位", async () => {

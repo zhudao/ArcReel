@@ -1,4 +1,5 @@
 import type {
+  SingleTaskSubmission,
   TaskItem,
   TaskStats,
   CostEstimateResponse,
@@ -14,6 +15,8 @@ import type {
   ReferenceUnitPromptPreview,
   VideoCapabilities,
   EpisodeItemRef,
+  GenerationEstimate,
+  GenerationEstimateRequest,
 } from "@/types";
 import type {
   GridCapability,
@@ -34,6 +37,18 @@ import {
   apiTransport,
   postFileUpload,
 } from "./transport";
+
+interface ReferenceUnitsWrite {
+  edit_result?: { script: string; before_revision: number; revision: number };
+  // 合入并发改稿时，完整能力映射随提交快照一起返回。
+  unit_capabilities?: ReferenceUnitCapabilityMap;
+}
+
+export interface ReferenceUnitWrite extends ReferenceUnitsWrite {
+  units?: ReferenceVideoUnit[];
+  unit: ReferenceVideoUnit;
+  unit_capability: ReferenceUnitCapability;
+}
 
 function videoCapabilitiesQuery(options: VideoCapabilitiesQuery): string {
   const params = new URLSearchParams();
@@ -158,16 +173,16 @@ export const generationApi = {
    * 生成分镜图
    * @param projectName - 项目名称
    * @param segmentId - 分镜 ID
-   * @param prompt - 图片生成 prompt（支持字符串或结构化对象）
+   * @param prompt - 图片生成 提示词正文（纯文本）
    * @param scriptFile - 剧本文件名
    * @enqueue
    */
   async generateStoryboard(
     projectName: string,
     segmentId: string,
-    prompt: string | Record<string, unknown>,
+    prompt: string,
     scriptFile: string
-  ): Promise<{ success: boolean; task_id: string; deduped: boolean; message: string }> {
+  ): Promise<SingleTaskSubmission> {
     return apiTransport.request(
       `/projects/${encodeURIComponent(projectName)}/generate/storyboard/${encodeURIComponent(segmentId)}`,
       {
@@ -181,7 +196,7 @@ export const generationApi = {
    * 生成视频
    * @param projectName - 项目名称
    * @param segmentId - 分镜 ID
-   * @param prompt - 视频生成 prompt（支持字符串或结构化对象）
+   * @param prompt - 视频生成 提示词正文（纯文本）
    * @param scriptFile - 剧本文件名
    * @param durationSeconds - 时长（秒）
    * @enqueue
@@ -189,10 +204,10 @@ export const generationApi = {
   async generateVideo(
     projectName: string,
     segmentId: string,
-    prompt: string | Record<string, unknown>,
+    prompt: string,
     scriptFile: string,
     durationSeconds: number = 4,
-  ): Promise<{ success: boolean; task_id: string; deduped: boolean; message: string }> {
+  ): Promise<SingleTaskSubmission> {
     return apiTransport.request(
       `/projects/${encodeURIComponent(projectName)}/generate/video/${encodeURIComponent(segmentId)}`,
       {
@@ -217,7 +232,7 @@ export const generationApi = {
     projectName: string,
     segmentId: string,
     scriptFile: string
-  ): Promise<{ success: boolean; task_id: string; deduped: boolean; message: string }> {
+  ): Promise<SingleTaskSubmission> {
     return apiTransport.request(
       `/projects/${encodeURIComponent(projectName)}/generate/tts/${encodeURIComponent(segmentId)}`,
       {
@@ -279,7 +294,7 @@ export const generationApi = {
     charName: string,
     text: string,
     voice: string
-  ): Promise<{ success: boolean; task_id: string; deduped: boolean; message: string }> {
+  ): Promise<SingleTaskSubmission> {
     return apiTransport.request(
       `/projects/${encodeURIComponent(projectName)}/characters/${encodeURIComponent(charName)}/voice-sample`,
       {
@@ -314,12 +329,7 @@ export const generationApi = {
   async generateCharacter(
     projectName: string,
     charName: string
-  ): Promise<{
-    success: boolean;
-    task_id: string;
-    deduped: boolean;
-    message: string;
-  }> {
+  ): Promise<SingleTaskSubmission> {
     return apiTransport.request(
       `/projects/${encodeURIComponent(projectName)}/generate/character/${encodeURIComponent(charName)}`,
       {
@@ -339,12 +349,7 @@ export const generationApi = {
   async generateProjectScene(
     projectName: string,
     sceneName: string
-  ): Promise<{
-    success: boolean;
-    task_id: string;
-    deduped: boolean;
-    message: string;
-  }> {
+  ): Promise<SingleTaskSubmission> {
     return apiTransport.request(
       `/projects/${encodeURIComponent(projectName)}/generate/scene/${encodeURIComponent(sceneName)}`,
       {
@@ -364,12 +369,7 @@ export const generationApi = {
   async generateProjectProp(
     projectName: string,
     propName: string
-  ): Promise<{
-    success: boolean;
-    task_id: string;
-    deduped: boolean;
-    message: string;
-  }> {
+  ): Promise<SingleTaskSubmission> {
     return apiTransport.request(
       `/projects/${encodeURIComponent(projectName)}/generate/prop/${encodeURIComponent(propName)}`,
       {
@@ -389,12 +389,7 @@ export const generationApi = {
   async generateProjectProduct(
     projectName: string,
     productName: string
-  ): Promise<{
-    success: boolean;
-    task_id: string;
-    deduped: boolean;
-    message: string;
-  }> {
+  ): Promise<SingleTaskSubmission> {
     return apiTransport.request(
       `/projects/${encodeURIComponent(projectName)}/generate/product/${encodeURIComponent(productName)}`,
       {
@@ -416,12 +411,7 @@ export const generationApi = {
       instruction: string;
       scriptFile?: string | null;
     }
-  ): Promise<{
-    success: boolean;
-    task_id: string;
-    deduped: boolean;
-    message: string;
-  }> {
+  ): Promise<SingleTaskSubmission> {
     return apiTransport.request(
       `/projects/${encodeURIComponent(projectName)}/edit/image`,
       {
@@ -554,6 +544,19 @@ export const generationApi = {
     );
   },
 
+  /** 单动作、批量与导出共用的预检：只读，返回可执行目标、跳过原因和估算金额（未知不计 0）。 */
+  async estimateGeneration(
+    projectName: string,
+    request: GenerationEstimateRequest,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<GenerationEstimate> {
+    return apiTransport.request(`/projects/${encodeURIComponent(projectName)}/generation/estimate`, {
+      method: "POST",
+      body: JSON.stringify(request),
+      signal: options.signal,
+    });
+  },
+
   async getCostEstimate(
     projectName: string,
     options: { signal?: AbortSignal } = {}
@@ -630,7 +633,7 @@ export const generationApi = {
   async regenerateGrid(
     projectName: string,
     gridId: string
-  ): Promise<{ success: boolean; task_id: string; deduped: boolean }> {
+  ): Promise<SingleTaskSubmission> {
     return apiTransport.request(
       `/projects/${encodeURIComponent(projectName)}/grids/${encodeURIComponent(gridId)}/regenerate`,
       { method: "POST" }
@@ -665,7 +668,7 @@ export const generationApi = {
   async listReferenceVideoUnits(
     projectName: string,
     episode: number,
-  ): Promise<{ units: ReferenceVideoUnit[]; unit_capabilities: ReferenceUnitCapabilityMap }> {
+  ): Promise<{ revision?: number; units: ReferenceVideoUnit[]; unit_capabilities: ReferenceUnitCapabilityMap }> {
     return apiTransport.request(
       `/projects/${encodeURIComponent(projectName)}/reference-videos/episodes/${episode}/units`,
     );
@@ -675,12 +678,13 @@ export const generationApi = {
     projectName: string,
     episode: number,
     payload: {
+      base_revision?: number;
       prompt: string;
       duration_seconds?: number;
       note?: string | null;
       after_unit_id?: string;
     },
-  ): Promise<{ unit: ReferenceVideoUnit; unit_capability: ReferenceUnitCapability }> {
+  ): Promise<ReferenceUnitWrite> {
     return apiTransport.request(
       `/projects/${encodeURIComponent(projectName)}/reference-videos/episodes/${episode}/units`,
       { method: "POST", body: JSON.stringify(payload) },
@@ -692,11 +696,12 @@ export const generationApi = {
     episode: number,
     unitId: string,
     patch: {
+      base_revision?: number;
       prompt?: string;
       duration_seconds?: number;
       note?: string | null;
     },
-  ): Promise<{ unit: ReferenceVideoUnit; unit_capability: ReferenceUnitCapability }> {
+  ): Promise<ReferenceUnitWrite> {
     return apiTransport.request(
       `/projects/${encodeURIComponent(projectName)}/reference-videos/episodes/${episode}/units/${encodeURIComponent(unitId)}`,
       { method: "PATCH", body: JSON.stringify(patch) },
@@ -707,9 +712,10 @@ export const generationApi = {
     projectName: string,
     episode: number,
     unitId: string,
+    baseRevision?: number,
   ): Promise<void> {
     return apiTransport.request(
-      `/projects/${encodeURIComponent(projectName)}/reference-videos/episodes/${episode}/units/${encodeURIComponent(unitId)}`,
+      `/projects/${encodeURIComponent(projectName)}/reference-videos/episodes/${episode}/units/${encodeURIComponent(unitId)}?base_revision=${baseRevision}`,
       { method: "DELETE" },
     );
   },
@@ -719,10 +725,11 @@ export const generationApi = {
     episode: number,
     unitId: string,
     afterUnitId: string | null,
-  ): Promise<{ units: ReferenceVideoUnit[] }> {
+    baseRevision?: number,
+  ): Promise<ReferenceUnitsWrite & { units: ReferenceVideoUnit[] }> {
     return apiTransport.request(
       `/projects/${encodeURIComponent(projectName)}/reference-videos/episodes/${episode}/units/${encodeURIComponent(unitId)}/move`,
-      { method: "POST", body: JSON.stringify({ after_unit_id: afterUnitId }) },
+      { method: "POST", body: JSON.stringify({ after_unit_id: afterUnitId, base_revision: baseRevision }) },
     );
   },
 
@@ -764,7 +771,7 @@ export const generationApi = {
   },
 
   /**
-   * Enqueue generation; returns 202 with task_id.
+   * 提交单个参考视频，按回执判断是否入队。
    * @enqueue
    */
   async generateReferenceVideoUnit(
@@ -772,7 +779,7 @@ export const generationApi = {
     episode: number,
     unitId: string,
     options: ReferenceGenerationRequestOptions = {},
-  ): Promise<{ task_id: string; deduped: boolean }> {
+  ): Promise<SingleTaskSubmission> {
     return apiTransport.request(
       `/projects/${encodeURIComponent(projectName)}/reference-videos/episodes/${episode}/units/${encodeURIComponent(unitId)}/generate`,
       { method: "POST", body: JSON.stringify(options) },

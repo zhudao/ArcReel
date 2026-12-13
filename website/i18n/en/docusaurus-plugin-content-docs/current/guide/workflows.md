@@ -20,7 +20,7 @@ Projects based on source text also need a [content source](#content-sources). A 
 |---|---|---|
 | Novel recap or narration-led video | Narration/Commentary | Start with Storyboard to Video to check each frame |
 | Continuous plot, character dialogue, or a complete screenplay | Drama | Choose Storyboard to Video to control the starting frame, or Reference to Video to send character and other asset sheets directly |
-| Product demo or short video with a target duration | Ad / Short Video | Choose based on which images the model accepts and test product fidelity with real source images |
+| Product demo or short video with a target duration | Ad | Choose based on which images the model accepts and test product fidelity with real source images |
 | Design several shots in the same sequence together | Narration/Commentary or Drama | Storyboard to Video with grids enabled |
 
 Before creating the project, check the model's supported inputs in [Model Settings](./providers.md#model-settings).
@@ -83,7 +83,7 @@ Prepare:
 - Brand visual requirements;
 - Target duration and publishing platform.
 
-Ad / Short Video projects should establish stable merchandise asset images before generating shots in context.
+Ads can use original product photos directly for storyboard image generation.
 
 ## 3. Content Modes {#content-modes}
 
@@ -137,8 +137,8 @@ flowchart LR
 ```mermaid
 flowchart LR
     A["Novel / Screenplay"] --> B["Episode Planning"]
-    B --> C["Structured Script & New Assets"]
-    C --> D["Content Review & Asset Registration"]
+    B --> C["Write the script"]
+    C --> D["Check references and register assets"]
     D --> E["Character / Scene Assets"]
     E --> F["Storyboards"]
     F --> G["Video"]
@@ -160,7 +160,7 @@ flowchart LR
 - Character-driven narrative shorts;
 - Animating existing dialogue-based screenplays.
 
-### 3.3 Ad / Short Video {#ad-mode}
+### 3.3 Ad {#ad-mode}
 
 #### Characteristics {#ad-traits}
 
@@ -169,28 +169,16 @@ flowchart LR
 - Merchandise fidelity and reference consistency take priority;
 - Can generate voice-over copy, subtitles, and a Jianying draft, with dubbing completed after export.
 
-#### First Input and Story Setting {#ad-first-input}
+#### Brief and Products {#ad-first-input}
 
-Ad/short video projects have no separate setup page. After you create the project, fill in the project overview:
-
-- **Creative brief**: the video you want, the target audience, tone and key selling points, plus the target duration.
-- **Merchandise**: click **Add product**, enter the name and description in the side panel, then upload product photos after the product is created. Without a product, you can still generate the script from the creative brief alone.
-
-Ad/short video projects have no source text. Edit the synopsis, genre, theme and world setting in the **Story setting** tab on the video page; AI script generation draws on them. After you save changes, a script that was already generated is marked outdated.
+An ad has one episode. You can enter a brief during creation and edit it later in **Script → Episode source**. Set the target duration in the wizard. Editing voiceover copy in the formal script leaves the brief intact.
 
 #### Recommended Workflow {#ad-flow}
 
-```mermaid
-flowchart LR
-    A["Merchandise Images + Selling Points"] --> B["Standard Merchandise References"]
-    B --> C["Short-Video Shot Script"]
-    C --> D["Merchandise-Anchored Storyboards"]
-    D --> E["Video Clips"]
-    C --> F["Voice-over Copy / Subtitles"]
-    E --> G["Jianying Draft / Export Without Dubbing"]
-    F --> G
-    G --> H["Final Cut After Dubbing"]
-```
+1. In **Script**, check the audience, selling points and call to action. Enter voiceover copy and products for each shot. For reference video, use `@[Product name]` in the unit text.
+2. In **Assets**, open a product to check its name, description and original photos. You can also select **Add product** and upload originals after creating the entry.
+3. In **Storyboard**, check product fidelity. Shots that reference a product use its original photos directly for image generation, even without a product sheet.
+4. In **Edit**, review pacing and total duration.
 
 #### Review Focus {#ad-review}
 
@@ -254,7 +242,7 @@ When a few shots in a group are missing storyboard images, you can generate them
 
 - Multi-grid storyboard layouts and splitting rules add complexity;
 - Each cell may be less sharp;
-- Not available for reference to video or Ad / Short Video projects.
+- Not available for reference to video or Ad projects.
 
 #### Recommended For {#grid-storyboard-fit}
 
@@ -292,15 +280,32 @@ Instead of using an ordinary storyboard as the sole input, the workflow directly
 
 ## 5. Standard Production Stages {#production-stages}
 
-Use these stages to plan review and production. In Narration or Drama, confirm the script plan before generating visuals. An Ad / Short Video project generates the formal script directly. Review that script and its product references before generation.
+Adapt these stages to your project. You can create a blank script and write dialogue, action and prompts without a video model. Check supported durations and reference materials before generating video.
 
-When generating a script plan for Narration or Drama, the model uses the duration tiers supported by the current video model, and ArcReel assigns the storyboard IDs. For reference-to-video plans, ArcReel converts full-width braces in the model output to ASCII braces so it can recognize dialogue and voice-over markers.
+Episode planning and script writing show the current phase and elapsed time. After 15 seconds, the workspace reminds you that you can switch pages while the task runs.
 
-ArcReel saves a structurally valid first script plan and lists any blocking issues that must be fixed before confirmation in the generation result. You can save edits in Content Review and click **Confirm Script** (or **Replace Existing Script** when a formal script already exists) once every blocking issue is resolved. If a plan already exists, a regenerated plan must pass validation before it can replace it. After a failed regeneration, you can still edit an unconfirmed plan in Content Review. A confirmed plan stays read-only. Edit the formal script to make further changes.
+In Studio’s Script view, save the episode source and select **Generate script**. You only need a text model. Each complete shot appears in the script with its visual prompts.
 
-While running, long-text tasks (episode planning, script planning, and prompt authoring) display their real-time phase (waiting for the model, receiving generated characters or thinking, or retrying) and elapsed time. If waiting exceeds 15 seconds, the workspace reminds you that long-text generation typically takes tens of seconds to a few minutes and you can switch to other pages while it runs. On the single-episode script planning start panel, when the episode source (including unsaved edits) exceeds 15,000 characters, ArcReel shows a non-blocking suggestion to split it with episode planning first while still letting you submit directly.
+If another window also changed the text, compare your draft with the latest version in **Episode source**. Copy anything you want to keep into the draft before replacing the latest text. Only the draft will remain. If you changed just the source type, you can keep the latest text.
 
-You can ask an agent to make targeted edits to an unconfirmed script plan. Both the built-in agent and external agents connected over MCP can read the current revision with `get_script_plan_content` and submit edits with `patch_script_plan`. The result includes the current issues that block confirmation. After content review, agents use `patch_episode_script` to edit the formal script.
+**Compare** shows **Not linked yet** when a passage is missing or occurs more than once. You can send up to 500 characters to the Agent to split into shots. For a whole episode, use **Generate script** or **Continue writing**.
+
+- After an interruption, if the episode source is unchanged, select **Continue writing** to fill gaps from the last saved position. ArcReel discards partial shots. If an edited excerpt occurs more than once, check which passage it covers before continuing. If you fill the gaps by hand, select **Continue writing** and wait for the task to succeed before appending text. If no gaps remain, ArcReel skips the text model call.
+- If someone edits another shot’s source excerpt while the model is writing, ArcReel may stop saving new shots. Saved shots and manual edits remain in place. Requests already sent to the model may still incur charges. Refresh and check the script before deciding whether to continue.
+- **If the episode is only partly written**, changing the source text or type pauses writing and keeps the saved shots. Reviewing the source or changing it back won’t let you resume where you left off. To keep the existing shots, finish the script by hand. To generate the whole episode from the revised source, select **Redo script**.
+- Once the episode is complete, if you only append text, **Continue writing** adds the new passage without restoring deleted shots. If you also edit earlier text, ArcReel matches the remaining shots’ excerpts against the revised source. It may generate shots again for passages you previously removed from the script. For existing shots, it fills only blank visual prompts when the excerpt matches the source. You can undo this new run separately.
+- **Redo script** calls the text model and may incur charges. After you confirm **Replace script**, the first complete new shot replaces all shots in the episode. The old shots and their media move to the trash.
+- **Undo generation** also undoes any continuations. Edits to other shots stay in place. If someone has since edited the same shot, Studio reports a conflict.
+
+The built-in Agent and external MCP clients can submit the same task with `write_script`. Pass the episode ID without copying the source text. To replace the script, use `redo_script` with permission to delete and overwrite. Pass the revision from `get_episode_script` as `base_revision`.
+
+For targeted edits, pass the same revision to `patch_episode_script`. On a conflict, read the latest script and check concurrent edits first.
+
+In Studio’s Script stage, add the first shot manually or select a passage from the episode text. Click a shot to edit it. Leave the duration blank or start with the speech estimate and adjust it to the action. If a line runs long, extend the shot or split it in two. If a model doesn’t support a saved duration, choose the nearest available duration or split the shot.
+
+Moving a shot preserves its ID. New shots and shots retrieved from trash receive fresh IDs. Adding characters or locations registers new names and preserves existing descriptions.
+
+Open Revision history to compare two revisions. Undo affects only the shots changed in the selected revision. Restore replaces the entire episode script. Both create a new revision. If another writer changed the same shot or used the same insertion point, Studio keeps your draft. Check the latest script before deciding whether to keep your edits.
 
 ### Stage 1: Project Goals {#stage-project-goal}
 
@@ -324,18 +329,10 @@ Confirm:
 - The sequence of plot points or selling points;
 - Episode boundaries;
 - The purpose of each shot;
-- Characters, scenes, and props that first appear in each episode, and how the AI proposes to handle them;
+- Characters, scenes and props that first appear in each episode,
 - Content that must not be rewritten.
 
-When the AI plans the script for each episode, it compares the characters, scenes, and props in the episode with the names, aliases, and descriptions of registered assets. Unregistered assets are listed in the **New assets in this episode** section of the content review page, each with the AI's proposed handling and reason: register as new asset, merge into existing asset, register as derivative, or do not register. You can change any item before confirming. When you confirm, these assets are registered together with the final script. Aliases on asset cards help the AI recognize other names for the same asset.
-
-Before confirming, you can edit every field of each shot on the content review page, including duration, character / scene / prop references, the chapter break point, source text, lines, and speakers. Reference-to-video shots have no reference lists or chapter break points; asset references are written as `@[name]` in the shot text.
-
-- Pick the duration from the tiers of the current video model. A duration outside the tiers is marked in red with the reason, and you must pick another one before confirming.
-- References can use registered assets, and new assets in this episode whose handling is not **do not register**.
-- Pick a speaker from registered characters and new characters in this episode, or type another name, such as an extra who has no bound voice.
-
-If the references still contain a name that is neither registered nor a new asset registered in this episode, the confirmation is rejected and the affected shots and names are listed. Add, remove, and reorder shots on the timeline after confirming.
+Check references and speakers against registered assets. In reference-to-video projects, write asset references as `@[name]` in the unit text.
 
 ### Stage 3: Asset Images {#stage-reference-assets}
 
@@ -369,7 +366,7 @@ When a generation or image edit task for a base sheet is queued or running, its 
 
 When the same person, place, or object is registered as two assets (for example, "Old Wang" and "Wang Jianguo"), open the menu on one of the asset cards, choose **Merge into…**, and pick the asset of the same type to keep. Only characters, scenes, and props can be merged.
 
-After the merge, references in every episode's script plan, final script, and prompt text point to the kept asset, and the merged asset's name and aliases become aliases of the kept asset. Derivatives of a merged character move to the kept character; a derivative with the same name as one the kept character already has (ignoring case) merges into the existing one, and its references point to the existing derivative. The kept asset's description, sheet, and other settings do not change.
+After the merge, references in every episode's final script, and prompt text point to the kept asset, and the merged asset's name and aliases become aliases of the kept asset. Derivatives of a merged character move to the kept character; a derivative with the same name as one the kept character already has (ignoring case) merges into the existing one, and its references point to the existing derivative. The kept asset's description, sheet, and other settings do not change.
 
 For characters, you can also choose **Derivative**: the merged character becomes a derivative of the kept character, keeping its description, and the derivative sheet needs generating. If the kept character already has a derivative with the same name (ignoring case), no new one is created: the merge goes into the existing derivative, whose description and sheet do not change. Visual references point to that derivative, dialogue speakers change to the kept character, and the merged character's name is not recorded as an alias.
 
@@ -377,7 +374,7 @@ The merged asset's description, sheet and version history, voice settings, refer
 
 #### Delete assets {#delete-assets}
 
-Open the menu on an asset card and choose **Delete**. Before you confirm, the dialog checks references in every episode's script plan, final script, and prompt text:
+Open the menu on an asset card and choose **Delete**. Before you confirm, the dialog checks references in every episode's final script, and prompt text:
 
 - If the asset is referenced, the dialog says which episodes reference it and how many times. Deleting doesn't rewrite those references, so shots that reference the asset will be blocked at generation. To keep the references, choose **Merge instead…** to [merge it into another asset of the same type](#merge-assets). Products can't be merged, so they don't have this button.
 - If nothing references the asset, the dialog only says the asset moves to the project trash.
@@ -438,7 +435,7 @@ Reviewing the work earlier keeps the cost of revisions lower.
 
 | Review Point | What to Do When It Fails | What Not to Do |
 |---|---|---|
-| Content review | Correct the episode plan, shot content, and handling of new assets | Continue generating all character images |
+| Script check | Fix episode boundaries, storyboard content and references | Generate all character images |
 | Character assets | Redo the character design or description | Batch-generate storyboards with an incorrect character |
 | Small storyboard sample | Correct composition and style | Generate the entire episode's videos immediately |
 | Small video sample | Adjust the model, parameters, and action descriptions | Repeatedly test expensive models without a plan |

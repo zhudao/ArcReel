@@ -1,12 +1,13 @@
 ---
 id: upgrade-1.0
 title: 1.0.0 Upgrade and Migration Guide
+sidebar_label: Upgrade to 1.0.0
 sidebar_position: 10
 ---
 
 # 1.0.0 Upgrade and Migration Guide {#upgrade-1-0}
 
-ArcReel 1.0.0 introduces the unified API provider system, site-wide dual-plane billing, multi-agent engine decoupling, the unified MCP server registry, the `.agents/skills/` skill projection baseline, dual-scope LLM Wiki memory, and the sunset of the legacy `ArcReel API` preset, while setting **`v0.40.0` (project schema `v22`)** as the direct upgrade baseline. This page covers the compatibility baseline, upgrading older deployments and offline ZIP archives, automatic upgrade behavior, `legacy_sdk` read-only session archiving, and migrating custom skills.
+ArcReel upgrades **`v0.40.0`** projects directly from schema `v22` to `v23`. **Unconfirmed script plan drafts are discarded.** Save any text you need from those drafts in the old version and [back up the data root and database](../ops/deployment.md#backup-and-restore). Review [what changes in your projects](#project-upgrade) before upgrading.
 
 ## 1. Compatibility Baseline and Preparation {#before-upgrade}
 
@@ -55,11 +56,37 @@ If you have offline `.zip` archives exported before `v0.40.0`, do not hand-edit 
 3. If your legacy deployment pointed `CLAUDE_CONFIG_DIR` to a custom directory, keep that environment variable and continue mounting or preserving that directory before running the migration so the backfill can locate local JSONL transcripts.
 4. For Docker deployments, update your Compose file to mount the per-engine state volumes (`claude_data`, `codex_data`, `gemini_data`, `pi_data`) and remove the legacy `seccomp:unconfined`, `apparmor:unconfined`, and `NET_ADMIN` settings.
 
+### 1.4 Project Content and Upgrade Report {#project-upgrade}
+
+Startup, ZIP import, and restoration of a deleted project use the same upgrade rules.
+
+- **Formal scripts** keep your manual edits. An old plan never overwrites a script. If an episode only has a plan, it keeps its source text and no script is generated.
+- The upgrade keeps each episode’s existing source and rebuilds a missing one only from a verified original passage. Check the upgrade report for copies of ambiguous or conflicting files and for episodes whose source could not be recovered.
+- If you replaced a book after splitting it, the upgrade uses a verified snapshot to resume splitting and keeps the replacement separately. Books whose names conflict with episode sources are renamed without changing their order. If the report flags an unverified split position, [check the remaining text](#recover-split) first.
+- In an ad, a nonempty brief becomes the sole episode’s source. If it differs from an existing source, the report gives the location of the preserved original. The upgrade never infers a missing brief from voiceover copy. Product photos and formal scripts are retained.
+- Existing **shot numbers** and the highest number issued are preserved. Reference-video shots keep IDs such as `E1U4`. Timelines, media, and version history carry over. When moving to a new machine, choose a full archive to include past versions.
+- The upgrade converts image and video prompts to **plain text** using the previous formatting. Edit visuals and motion in the prompt and character speech in the dialogue list. Preview and generation add the lines automatically. Narration uses the original passage, and ads use the voiceover copy. Reference videos still take speech and asset references from the unit text. If an old prompt conflicts with an edited dialogue list, the upgrade keeps the list and reports where to find a copy of the original.
+
+The upgrade report lists discarded unconfirmed drafts under “Changed”. Review the report before confirming a ZIP import. After import, use the relative paths shown in the report to find the preserved originals in the imported project directory. Canceling leaves the original ZIP intact. If an upgrade stops midway, keep the project directory, follow [Project Schema Migrations](../ops/deployment.md#project-schema-migrations), and restart the service. The project moves to `v23` only after every conversion succeeds.
+
+#### Recover an unverified split position {#recover-split}
+
+Suppose file A comes before B. Pause splitting. Compare the existing episode sources with the preserved copy listed in the report or a pre-upgrade backup. Identify the part of A still to split. **Do not append it as a new file.** That would put B first.
+
+- **A exists and Split book shows B or Reached end of book.** A is for reference only. In **Script → Split book**, select **New blank episode**. Open the new episode in the episode list. In **Episode source**, paste one episode’s worth of text, check the source type and save. Repeat in order for the rest of A before returning to **Split book** to process B.
+- **A was missing at upgrade and Studio cannot read the source.** Ask the administrator to inspect `split_position` in the project’s `project.json` without editing it. Follow these steps only if there is text left to split, `offset` is `0`, `source_file` points to the missing `.txt` file (for example, `source/a.txt`), and `source/raw/` has no file of the same name.
+
+  1. Save only the verified remainder of A as a UTF-8 file with the same name (`a.txt` here). Splitting starts at position 0, so uploading the entire backup would repeat earlier episodes.
+  2. In **Split book → Import book**, select the source type and use **Choose file** to upload the file. Do not paste the text or rename the file.
+  3. Refresh and check that you see `source/a.txt · 0` and the expected text. Click the end of the episode and select **Create episode up to cursor**. Finish A before checking and splitting B.
+
+If the missing file was fully split, do not upload an empty file. Stop splitting if the recovery conditions are not met, you cannot verify the remainder or the text after refresh differs. Keep the current project and ask the administrator to restore a separate copy from a complete backup. Check the episodes and their sources before resuming. Do not edit `project.json`.
+
 ## 2. Automatic Database and Config Migration {#database-migration}
 
 On first startup of 1.0.0, Alembic runs a one-time upgrade migration without keeping the legacy Claude Agent SDK runtime or separate Agent API-key stack:
 
-- **100% preserved data**: all project creative data, built-in and custom provider credentials, object storage and asset library settings, model catalog, existing project memory (`.arcreel/memory/`), and user memory (`users/<user_id>/memory/`).
+- **Settings and memory retained**: built-in and custom provider credentials, object storage and asset library settings, model catalog, existing project memory (`.arcreel/memory/`), and user memory (`users/<user_id>/memory/`).
 - **Unified provider convergence and `ArcReel API` sunset**: legacy Agent API-key configurations (both `agent_anthropic_credentials` and `1.0.0-rc` `api_key` agent connections) are automatically migrated into matching built-in provider channels or custom providers (if a key, URL, or billing mode conflicts with an existing active credential, it is materialized as a standalone custom provider without overwriting the active credential). Existing `ArcReel API` preset records degrade cleanly into regular custom providers while preserving display name, URL, key, models, multiplier, and billing mode.
 - **Site-wide dual-plane billing and historical billing readability**: existing built-in credentials on subscription channels such as Ark Agent Plan move to `billing_mode = subscription` (newly configured plan channels default to multiplier `1.0`; calls are excluded from cash totals and summarized on the subscription plane as API-equivalent estimates at catalog list prices with fixed multiplier `1`; migration does not overwrite a previously saved provider multiplier—if an older installation explicitly saved `0` and you later use a metered credential under that channel, check and adjust the provider multiplier under Settings → Providers; likewise, if a legacy `ark-agent-plan` Agent API-key connection was saved as `metered` with multiplier `0`, migration materializes it as a custom provider keeping that billing mode and multiplier, so review it under Settings → Providers and switch it to Plan / Subscription with an appropriate multiplier if needed; if over-quota postpaid billing is enabled in the provider console, over-quota calls are still billed separately by the provider—see [Ark Agent Plan billing](./providers.md#capability-matrix)). Before dropping legacy API-key connection rows, the migration backfills non-sensitive display names onto historical `agent-<id>` usage rows and retags historical bare `anthropic` assistant calls as `legacy-anthropic` to distinguish them from the new built-in `anthropic` provider.
 - **Direct connections preserved and non-default user isolation**: existing official OAuth subscription and custom local ACP connections (and their `billing_mode`) remain under Settings → ArcReel Agent. In multi-user historical databases, any non-default user's legacy `api_key` connection is skipped without cross-user merge (with a warning logged) and then deleted as `agent_connections` retires `api_key` mode (historical billing display names are still backfilled and bound sessions remain blocked from silent cross-credential reuse). Back up your database and credentials before upgrading, and have affected users reconfigure their keys under Settings → Providers afterward.

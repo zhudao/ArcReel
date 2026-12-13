@@ -1,0 +1,224 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties } from "react";
+import { Redirect, useLocation, useRouter } from "wouter";
+import { TaskFailureListener } from "@/components/layout/TaskFailureListener";
+import { NotFoundPage } from "@/components/pages/NotFoundPage";
+import { useProjectEventsSSE } from "@/hooks/useProjectEventsSSE";
+import { useTaskRefresh } from "@/hooks/useTaskRefresh";
+import { useWorkspaceProjection } from "@/hooks/useWorkspaceProjection";
+import { useAssistantSession } from "@/hooks/useAssistantSession";
+import { isDemoProject } from "@/onboarding/demo-project";
+import { useProjectsStore } from "@/stores/projects-store";
+import { useStudioGlassScope } from "@/studio-glass";
+import type { FocusTarget, ProjectData } from "@/types";
+import type { StudioLayoutInput } from "./layout/plan-layout";
+import { useStudioLayout } from "./layout/useStudioLayout";
+import { morphAgentPanel } from "./agent/panel-morph";
+import { useAgentPanelShortcut } from "./agent/useAgentPanelShortcut";
+import { useStudioSessionRoute } from "./agent/useStudioSessionRoute";
+import { StudioAgentPanel } from "./StudioAgentPanel";
+import { StudioAgentContext, StudioContext, STUDIO_STAGE_COLUMNS, type StudioContextValue } from "./studio-context";
+import { buildStudioPath, parseStudioLocation, resolveStudioFocus, type StudioLocation } from "./studio-location";
+import { useStudioStore } from "./studio-store";
+import { StudioSidebar } from "./StudioSidebar";
+import { StudioWorkArea } from "./StudioStage";
+
+/** 当前位置需要的列：阶段声明的检查器与素材库，以及分镜阶段 16:9 画幅想要的更宽舞台。 */
+function stageColumns(
+  location: StudioLocation,
+  aspectRatio: ProjectData["aspect_ratio"],
+): Pick<StudioLayoutInput, "inspector" | "bin" | "wideStage"> {
+  if (location.view !== "workbench" || location.episode === null) {
+    return { inspector: false, bin: false, wideStage: false };
+  }
+  const columns = STUDIO_STAGE_COLUMNS[location.stage];
+  return {
+    inspector: columns.inspector === "always" || location.selection?.kind === "asset",
+    bin: columns.bin,
+    wideStage: location.stage === "shots" && aspectRatio === "16:9",
+  };
+}
+
+/** 一次 Escape 只收起一个抽屉。焦点在外时，先收起最近打开的抽屉。 */
+function useDrawerEscape(agent: boolean, inspector: boolean, closeAgent: () => void) {
+  const latest = useRef<"agent" | "inspector">("inspector");
+  useEffect(() => {
+    if (agent) latest.current = "agent";
+  }, [agent]);
+  useEffect(() => {
+    if (inspector) latest.current = "inspector";
+  }, [inspector]);
+
+  useEffect(() => {
+    if (!agent && !inspector) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const target = event.target instanceof Element ? event.target : document.activeElement;
+      const focused = target?.closest<HTMLElement>("[data-studio-drawer]")?.dataset.studioDrawer;
+      event.preventDefault();
+      if (agent && (!inspector || (focused ?? latest.current) === "agent")) closeAgent();
+      else useStudioStore.getState().setInspectorDrawerOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [agent, inspector, closeAgent]);
+}
+
+export function StudioWorkbench() {
+  const [pathname, navigate] = useLocation();
+  // useSearch 会先执行 decodeURI，导致资产名里的字面量 %20 又被 URLSearchParams 解成空格。
+  const router = useRouter();
+  const useRawSearch = router.searchHook;
+  const search = useRawSearch(router);
+  const location = useMemo(() => parseStudioLocation(pathname, search), [pathname, search]);
+  if (!location) return <NotFoundPage />;
+  return <StudioProject location={location} navigate={navigate} />;
+}
+
+function StudioProject({
+  location,
+  navigate,
+}: {
+  location: StudioLocation;
+  navigate: (to: string, options?: { replace?: boolean }) => void;
+}) {
+  // 作用域须在 useStudioLayout 之前、同一组件内挂上：子组件的 layout effect 先于父组件执行，
+  // 放在父组件会让列宽按作用域外的 16px 根字号测量。
+  useStudioGlassScope();
+  const project = location.project;
+  const live = !isDemoProject(project);
+  useWorkspaceProjection(project, location.view === "workbench" ? location.episode : null, location.episode === null);
+  useTaskRefresh(live ? project : null, live);
+  useProjectEventsSSE(live ? project : null);
+  const agent = useAssistantSession(live ? project : null, { selectSession: false });
+
+  const enterProject = useStudioStore((s) => s.enterProject);
+  useEffect(() => {
+    enterProject(project);
+    return () => enterProject(null);
+  }, [enterProject, project]);
+
+  const projectData = useProjectsStore((s) => (s.currentProjectName === project ? s.currentProjectData : null));
+  const firstEpisode = projectData?.episodes[0]?.episode ?? null;
+  const href = buildStudioPath(location);
+
+  const go = useCallback<StudioContextValue["go"]>(
+    (next, options) => {
+      const target = buildStudioPath(next);
+      if (target !== href) navigate(target, options);
+    },
+    [href, navigate],
+  );
+
+  const setLastWorkbenchHref = useStudioStore((s) => s.setLastWorkbenchHref);
+  useEffect(() => {
+    if (location.view === "workbench" && location.episode !== null) setLastWorkbenchHref(href);
+  }, [href, location.episode, location.view, setLastWorkbenchHref]);
+
+  // 进入项目根：有分集时落到首集，保留待定位的项目资产。替换历史，后退不会停在中间地址。
+  const rootRedirect =
+    location.view === "workbench" && location.episode === null && firstEpisode !== null
+      ? buildStudioPath({ ...location, episode: firstEpisode })
+      : null;
+
+  const returnStack = useStudioStore((s) => s.returnStack);
+  useLayoutEffect(() => {
+    const store = useStudioStore.getState();
+    if (store.pendingShotHref && store.pendingShotHref !== href) store.setPendingShotHref(null);
+  }, [href]);
+
+  const openFocus = useCallback(
+    (target: FocusTarget, stage?: StudioLocation["stage"]) => {
+      const next = resolveStudioFocus(target, location, firstEpisode);
+      if (stage && target.kind === "episode") next.stage = stage;
+      const nextHref = buildStudioPath(next);
+      const store = useStudioStore.getState();
+      store.setPendingShotHref(target.kind === "shot" ? nextHref : null);
+      if (nextHref === href) return;
+      store.pushReturnPoint(href);
+      go(next);
+    },
+    [firstEpisode, go, href, location],
+  );
+  const returnToOrigin = useCallback(() => {
+    const point = useStudioStore.getState().popReturnPoint();
+    if (point) navigate(point.href);
+  }, [navigate]);
+  const dismissReturn = useStudioStore((s) => s.clearReturnPoints);
+
+  const sidebarPreference = useStudioStore((s) => s.sidebarPreference);
+  const inspectorDrawerOpen = useStudioStore((s) => s.inspectorDrawerOpen);
+  const layout = useStudioLayout({
+    ...stageColumns(location, projectData?.aspect_ratio),
+    agentOpen: location.session !== null,
+    sidebarPreference,
+    inspectorDrawerOpen,
+  });
+
+  useStudioSessionRoute(location, go, agent, live);
+  const openSession = useCallback(
+    (session: string, origin?: HTMLElement | null) => {
+      const next = { ...location, session, approvalId: null };
+      if (location.session !== null) go(next);
+      else morphAgentPanel(() => go(next), { from: origin });
+    },
+    [go, location],
+  );
+  const closeAgent = useCallback(() => {
+    // 收回目标在提交后才确定：侧栏可能已从图标栏恢复，会话组也可能是收起的。
+    const findTarget = () =>
+      document.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(location.session ?? "")}"]`) ??
+      document.querySelector<HTMLElement>('[aria-controls="studio-session-list"]');
+    morphAgentPanel(() => go({ ...location, session: null, approvalId: null }), { to: findTarget });
+    findTarget()?.focus({ preventScroll: true });
+  }, [go, location]);
+  useAgentPanelShortcut(location.session !== null, openSession, closeAgent);
+  useDrawerEscape(layout.agent === "drawer", layout.inspector === "drawer" && inspectorDrawerOpen, closeAgent);
+
+  const value = useMemo<StudioContextValue>(
+    () => ({
+      location,
+      layout,
+      go,
+      openFocus,
+      canReturn: returnStack.length > 0,
+      returnToOrigin,
+      dismissReturn,
+      openSession,
+      closeAgent,
+    }),
+    [closeAgent, dismissReturn, go, layout, location, openFocus, openSession, returnStack.length, returnToOrigin],
+  );
+
+  const outer = [layout.sidebarPx, layout.agentPx].filter((w) => w > 0).map((w) => `${w}px`);
+  const shellVars = {
+    "--studio-gap": `${layout.gap}px`,
+    "--studio-cols": [...outer, "minmax(0,1fr)"].join(" "),
+  } as CSSProperties;
+
+  return (
+    <StudioContext.Provider value={value}>
+      <StudioAgentContext.Provider value={agent}>
+      {live ? <TaskFailureListener projectName={project} /> : null}
+      {rootRedirect ? <Redirect to={rootRedirect} replace /> : null}
+      <div
+        data-testid="studio-shell"
+        data-layout-mode={layout.mode}
+        data-sidebar={layout.sidebar}
+        data-agent={layout.agent}
+        data-inspector={layout.inspector}
+        data-inspector-docked={layout.inspectorDocked ? "true" : "false"}
+        data-bin={layout.bin}
+        data-steps={layout.steps.join(" ")}
+        data-stage-min={layout.stageMin}
+        style={shellVars}
+        className="surface-canvas relative grid h-dvh w-full grid-cols-(--studio-cols) gap-(--studio-gap) overflow-hidden p-(--studio-gap)"
+      >
+        <StudioSidebar />
+        {layout.agent === "pref" || layout.agent === "min" ? <StudioAgentPanel /> : null}
+        <StudioWorkArea />
+        {layout.agent === "drawer" ? <StudioAgentPanel drawer /> : null}
+      </div>
+      </StudioAgentContext.Provider>
+    </StudioContext.Provider>
+  );
+}

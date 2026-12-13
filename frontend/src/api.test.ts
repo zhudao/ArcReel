@@ -184,8 +184,8 @@ describe("API", () => {
         success: false,
         script: "episode_1.json",
         episode: 1,
-        before_revision: `sha256-v1:${"0".repeat(64)}`,
-        revision: `sha256-v1:${"0".repeat(64)}`,
+        before_revision: 1,
+        revision: 1,
         affected_ids: [],
         problems: [{
           code: "mixed_speech",
@@ -193,7 +193,7 @@ describe("API", () => {
           unit_id: "E1S01",
           locations: [{ path: ["utterances", 0, "text"], line: null }],
           reason: "character_and_narrator_mixed",
-          next_action: "replan_unit",
+          action: "replan_unit",
         }],
       };
       const projection = {
@@ -217,7 +217,7 @@ describe("API", () => {
           .mockResolvedValueOnce(mockResponse({ ok: false, status: 400, jsonData: { detail: projection } })),
       );
 
-      const editErr: ScriptEditCommandError = await API.updateScene("demo", "E1S01", "episode_1.json", { note: "keep" }).catch((e) => e);
+      const editErr: ScriptEditCommandError = await API.updateScene("demo", 1, "E1S01", "episode_1.json", { note: "keep" }).catch((e) => e);
       expect(editErr).toBeInstanceOf(ScriptEditCommandError);
       expect(editErr.result).toEqual(editResult);
 
@@ -365,7 +365,7 @@ describe("API", () => {
       [undefined, "/api/v1/projects/demo%20project/characters/Hero%20One/prompt-preview"],
       ["Silver Cape", "/api/v1/projects/demo%20project/characters/Hero%20One/derivatives/Silver%20Cape/prompt-preview"],
     ])("posts asset prompt preview to the encoded path (%s)", async (derivativeName, expectedUrl) => {
-      const body = { text: "最终文本", unavailable: null, is_text_form: true, warnings: [] };
+      const body = { text: "最终文本", unavailable: null, warnings: [] };
       const fetchMock = vi.fn().mockResolvedValue(mockResponse({ jsonData: body }));
       vi.stubGlobal("fetch", fetchMock);
       const { signal } = new AbortController();
@@ -478,9 +478,9 @@ describe("API", () => {
       vi.stubGlobal("fetch", fetchMock);
       const file = new File(["hello"], "a.txt", { type: "text/plain" });
 
-      await API.uploadFile("my project", "source", file, "x y", { role: "whole_source", onConflict: "rename", insertAt: 0 });
+      await API.uploadFile("my project", "source", file, "x y", { role: "whole_source", onConflict: "rename" });
       expect(fetchMock.mock.calls[0][0]).toBe(
-        "/api/v1/projects/my%20project/upload/source?name=x%20y&on_conflict=rename&role=whole_source&insert_at=0",
+        "/api/v1/projects/my%20project/upload/source?name=x%20y&on_conflict=rename&role=whole_source",
       );
       expect((fetchMock.mock.calls[0][1] as RequestInit).body).toBeInstanceOf(FormData);
 
@@ -699,10 +699,11 @@ describe("API", () => {
       const onSnapshot = vi.fn();
       const onChanges = vi.fn();
       const onProjectDeleted = vi.fn();
+      const onAssistantSessionActivity = vi.fn();
       const onTaskProgress = vi.fn();
       const progress = { task_id: "id", phase: "waiting", seq: 1, model: "m" };
 
-      const handle = API.openProjectEventStream({ projectName: "my project", onSnapshot, onChanges, onTaskProgress, onProjectDeleted });
+      const handle = API.openProjectEventStream({ projectName: "my project", onSnapshot, onChanges, onTaskProgress, onProjectDeleted, onAssistantSessionActivity });
       await flushStream();
 
       expect(fake.latest.url).toBe("/api/v1/projects/my%20project/events/stream");
@@ -713,6 +714,11 @@ describe("API", () => {
       fake.latest.emit("snapshot", { fingerprint: "f1" });
       fake.latest.emit("changes", { fingerprint: "f2", changes: [] });
       fake.latest.emit("task_progress", progress);
+      const activity = { project_name: "my project", session_id: "s", status: "running", attention: "approval", resumed: false };
+      for (const patch of [{ status: "other" }, { attention: true }, { resumed: "false" }, { session_id: "" }, { project_name: "other" }, {}]) {
+        fake.latest.emit("assistant_session_activity", { ...activity, ...patch });
+        await flushStream();
+      }
       fake.latest.emit("project_deleted", { project_name: "my project" });
       fake.latest.write("event: changes\ndata: not json\n\n");
       await flushStream();
@@ -721,6 +727,8 @@ describe("API", () => {
       expect(onChanges).toHaveBeenCalledTimes(1);
       expect(onChanges).toHaveBeenCalledWith({ fingerprint: "f2", changes: [] });
       expect(onTaskProgress).toHaveBeenCalledWith(progress);
+      expect(onAssistantSessionActivity).toHaveBeenCalledTimes(1);
+      expect(onAssistantSessionActivity).toHaveBeenCalledWith(activity);
       expect(onProjectDeleted).toHaveBeenCalledWith({ project_name: "my project" });
       handle.close();
     });

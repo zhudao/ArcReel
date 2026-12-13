@@ -13,10 +13,8 @@ const TEST_FILES = ["src/**/*.test.{ts,tsx}"];
 
 export const ENQUEUE_METHODS = [
   "authorPrompts",
-  "continueEpisodeReplan",
   "editImage",
   "exportJianyingDraft",
-  "generateAdScript",
   "generateCharacter",
   "generateCharacterDerivative",
   "generateCharacterVoiceSample",
@@ -31,10 +29,10 @@ export const ENQUEUE_METHODS = [
   "generateStoryboard",
   "generateVideo",
   "planEpisodes",
+  "writeScript",
   "planScript",
   "regenerateGrid",
   "renderFinalCut",
-  "startEpisodeReplan",
   "submitAssetSheetBatch",
   "submitStoryboardBatch",
 ];

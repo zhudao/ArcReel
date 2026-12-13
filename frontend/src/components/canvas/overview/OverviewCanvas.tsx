@@ -1,20 +1,19 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect } from "react";
 
-import { SourceUploadDialog, type SourceUploadResult } from "@/components/canvas/episodes/SourceUploadDialog";
+import { useTranslation } from "react-i18next";
+import { Link } from "wouter";
+import { studioProjectPath } from "@/components/studio/studio-location";
 import { useCostStore } from "@/stores/cost-store";
 import { useOverviewGenerateStore } from "@/stores/overview-generate-store";
 import { useProjectsStore } from "@/stores/projects-store";
 import type { ProjectData, ProjectOverview } from "@/types";
 
-import { AdBrief } from "./AdBrief";
-import { AdProducts } from "./AdProducts";
 import { AssetProgressLine } from "./AssetProgressLine";
 import { CostLine } from "./CostLine";
 import { HandoffTip } from "./HandoffTip";
 import { OverviewHeader } from "./OverviewHeader";
 import { StorySetting } from "./StorySetting";
 import { useHandoffTipStore } from "./useHandoffTip";
-import { WelcomeCanvas } from "./WelcomeCanvas";
 
 interface OverviewCanvasProps {
   projectName: string;
@@ -27,6 +26,7 @@ function hasStorySetting(overview: ProjectOverview | undefined): boolean {
 }
 
 export function OverviewCanvas({ projectName, projectData, readOnly = false }: OverviewCanvasProps) {
+  const {t} = useTranslation("dashboard");
   const isAd = projectData?.content_mode === "ad";
   const debouncedFetch = useCostStore((s) => s.debouncedFetch);
   const projectDetailLoading = useProjectsStore((s) => s.projectDetailLoading);
@@ -36,20 +36,10 @@ export function OverviewCanvas({ projectName, projectData, readOnly = false }: O
     debouncedFetch(projectName);
   }, [projectName, projectData?.episodes, projectDetailLoading, debouncedFetch]);
 
-  const [upload, setUpload] = useState<{ projectName: string; files: File[] } | null>(null);
-  const uploadFiles = upload?.projectName === projectName ? upload.files : null;
-
   const generating = useOverviewGenerateStore((s) => Boolean(s.generating[projectName]));
   const generateError = useOverviewGenerateStore((s) => s.errors[projectName] ?? null);
   const generate = useOverviewGenerateStore((s) => s.generate);
   const runGenerate = useCallback(() => void generate(projectName), [generate, projectName]);
-
-  const handleUploaded = useCallback(
-    (result: SourceUploadResult) => {
-      if (result.wholeSourceFiles.length > 0) runGenerate();
-    },
-    [runGenerate],
-  );
 
   const observeStorySetting = useHandoffTipStore((s) => s.observe);
   useEffect(() => {
@@ -63,16 +53,13 @@ export function OverviewCanvas({ projectName, projectData, readOnly = false }: O
 
   const hasWholeSource = (projectData.whole_source_files?.length ?? 0) > 0;
   const emptyProject =
-    !isAd && !hasStorySetting(projectData.overview) && (projectData.episodes?.length ?? 0) === 0 && !hasWholeSource;
-  const showWelcome = !readOnly && !generating && (emptyProject || uploadFiles !== null);
+    !hasStorySetting(projectData.overview) && (projectData.episodes?.length ?? 0) === 0 && !hasWholeSource;
+  const showWelcome = !readOnly && (isAd || (!generating && emptyProject));
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-y-auto p-6 [scrollbar-gutter:stable] @3xl/canvas:p-8">
       {showWelcome ? (
-        <WelcomeCanvas
-          projectTitle={projectData.title}
-          onSelectFiles={(files) => setUpload({ projectName, files })}
-        />
+        <Link href={`~${studioProjectPath(projectName)}`}>{t("studio_stage_script")}</Link>
       ) : (
         <div className="flex w-full max-w-190 shrink-0 flex-col gap-6">
           <div className="flex flex-col gap-3">
@@ -82,23 +69,7 @@ export function OverviewCanvas({ projectName, projectData, readOnly = false }: O
               <CostLine projectName={projectName} readOnly={readOnly} />
             </div>
           </div>
-          {isAd ? (
-            <>
-              <AdBrief
-                key={projectName}
-                projectName={projectName}
-                brief={projectData.brief}
-                targetDuration={projectData.target_duration}
-                readOnly={readOnly}
-              />
-              <AdProducts
-                key={`${projectName}:products`}
-                projectName={projectName}
-                products={projectData.products}
-                readOnly={readOnly}
-              />
-            </>
-          ) : (
+          {!isAd && (
             <StorySetting
               key={projectName}
               projectName={projectName}
@@ -113,14 +84,6 @@ export function OverviewCanvas({ projectName, projectData, readOnly = false }: O
           {!isAd && !readOnly ? <HandoffTip projectName={projectName} /> : null}
         </div>
       )}
-      {uploadFiles !== null ? (
-        <SourceUploadDialog
-          projectName={projectName}
-          initialFiles={uploadFiles}
-          onClose={() => setUpload(null)}
-          onUploaded={handleUploaded}
-        />
-      ) : null}
     </div>
   );
 }

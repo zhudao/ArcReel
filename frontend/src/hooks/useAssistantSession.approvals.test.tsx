@@ -2,8 +2,8 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { API } from "@/api";
+import { openFocusTarget } from "@/actions/open-focus-target";
 import { AgentCopilot } from "@/components/copilot/AgentCopilot";
-import { useAppStore } from "@/stores/app-store";
 import { useAssistantStore } from "@/stores/assistant-store";
 import { useProjectsStore } from "@/stores/projects-store";
 import type { SessionMeta } from "@/types";
@@ -60,6 +60,27 @@ describe("approval cards", () => {
     };
   }
 
+  it("opens the requested session and responds to the requested approval even when it is not first", async () => {
+    await openApprovals();
+    vi.mocked(API.getAssistantSession).mockResolvedValue({ session: makeSession("session-2", "running") });
+    const respond = vi.spyOn(API, "respondAssistantApproval").mockResolvedValue({ success: true });
+    const navigate = vi.fn();
+    act(() => openFocusTarget({ kind: "approval", session_id: "session-2", approval_id: "b" }, navigate));
+    await waitFor(() => expect(FakeSseStream.instances).toHaveLength(2));
+    act(() => {
+      for (const id of ["a", "b"]) {
+        FakeSseStream.instances[1].emit("approval", {
+          session_id: "session-2", approval: { approval_id: id, tool_name: `Read ${id}` },
+        });
+      }
+    });
+    expect(screen.getByTestId("agent-approval-card")).toHaveTextContent("Read b");
+    await userEvent.click(screen.getByRole("button", { name: "仅本次允许" }));
+    expect(respond).toHaveBeenCalledWith("demo", "session-2", "b", "allow_once", undefined);
+    expect(screen.getByTestId("agent-approval-card")).toHaveTextContent("Read a");
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
   it("shows concurrent approvals in arrival order and advances after a response", async () => {
     const user = userEvent.setup();
     const respond = vi.spyOn(API, "respondAssistantApproval").mockResolvedValue({ success: true });
@@ -81,18 +102,6 @@ describe("approval cards", () => {
     expect(screen.getByTestId("agent-approval-card")).toHaveTextContent("Read B");
     act(() => stream.resolve("b"));
     expect(screen.queryByTestId("agent-approval-card")).not.toBeInTheDocument();
-  });
-
-  it("tells the user an always-allow rule was saved after the Agent cancelled the call", async () => {
-    const user = userEvent.setup();
-    vi.spyOn(API, "respondAssistantApproval").mockResolvedValue({ success: true, status: "rule_saved" });
-    const stream = await openApprovals();
-    act(() => stream.approval("a", "Read A"));
-
-    await user.click(screen.getByRole("button", { name: "始终允许" }));
-
-    expect(screen.queryByTestId("agent-approval-card")).not.toBeInTheDocument();
-    expect(useAppStore.getState().toast?.text).toContain("已保存永久允许规则");
   });
 
   it("updates replayed approvals in place and removes a resolved approval behind the head", async () => {

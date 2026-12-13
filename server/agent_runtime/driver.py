@@ -76,9 +76,10 @@ class EngineCapabilities(BaseModel):
     supported_permission_modes: list[PermissionMode] = Field(
         default_factory=lambda: ["approval-required", "auto-accept-edits", "auto", "full-access"]
     )
+    native_auto: bool = False
     enforces_approval_required: bool = True
     supports_input_receipt: bool = True
-    supports_queue_withdrawal: bool = True
+    supports_steer: bool = False
     supports_interrupt: bool = True
     supports_cold_resume: bool = True
     supports_native_fork: bool = True
@@ -97,6 +98,16 @@ class EngineCapabilities(BaseModel):
             enforces_approval_required=self.enforces_approval_required,
         )
 
+    def without_permission_mode(self, rejected: PermissionMode) -> EngineCapabilities:
+        """Keep negotiated capabilities consistent after a driver rejects a mode."""
+        supported = [mode for mode in self.supported_permission_modes if mode != rejected]
+        return self.model_copy(
+            update={
+                "supported_permission_modes": supported,
+                "native_auto": self.native_auto and "auto" in supported,
+            }
+        )
+
     def display_permission_mode(self, configured: PermissionMode) -> PermissionMode:
         """Preview a safe downgrade while keeping unstartable configurations readable."""
         try:
@@ -106,9 +117,12 @@ class EngineCapabilities(BaseModel):
 
 
 class ApprovalRequest(BaseModel):
-    """Unified approval prompt across all 5 interaction categories."""
+    """Unified approval prompt delivered to the owning session."""
 
     approval_id: str
+    loopback: bool = Field(default=False, exclude=True)
+    delegated_session_id: str | None = None
+    parent_tool_use_id: str | None = None
     session_id: str
     category: ApprovalCategory
     tool_name: str
@@ -119,6 +133,15 @@ class ApprovalRequest(BaseModel):
     decision_reason: str | None = None
     tool_use_id: str | None = None
     created_at: str = ""
+    estimate_request: dict[str, Any] | None = None
+    """付费生成审批用来报价的生成请求，与 POST generation/estimate 同形；无法对应时为空，价格显示未知。"""
+
+    @property
+    def grant_key(self) -> str:
+        # Only declared ArcReel risks can span tools. Never group unrelated host requests.
+        if self.category in ("read_only", "edit", "generate", "destructive"):
+            return self.category
+        return f"{self.category}:{self.tool_name}"
 
 
 class ApprovalResolution(BaseModel):
@@ -234,8 +257,6 @@ class EngineSessionHandle(Protocol):
         message_uuid: str,
         priority: Literal["now"] | None = None,
     ) -> InputReceipt: ...
-
-    async def cancel_queued_message(self, message_uuid: str) -> bool: ...
 
     async def interrupt(self) -> None: ...
 

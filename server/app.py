@@ -81,7 +81,12 @@ from lib.project.project_schema import project_dir_has_supported_schema
 from lib.script.source_loader.migration import migrate_project_source_encoding, migrate_project_source_encoding_once
 from server.http.auth import ensure_auth_password, ensure_token_secret, get_current_user, warn_if_auth_disabled
 from server.http.cors_config import resolve_cors_policy
-from server.http.dependencies import project_reads, require_project_migration_ok, require_valid_project_name
+from server.http.dependencies import (
+    bind_window_origin,
+    project_reads,
+    require_project_migration_ok,
+    require_valid_project_name,
+)
 from server.http.error_handlers import register_error_handlers
 from server.http.shutdown import ShutdownController
 from server.mcp.remote_mcp import mount_remote_mcp, remote_mcp_host
@@ -99,16 +104,10 @@ from server.routers.assets import (
     scenes,
 )
 from server.routers.episodes import (
-    ad_script,
     episode_management,
     episode_planning,
-    episodes_view,
-    prompt_authoring,
-    script_plan,
-    script_review,
 )
 from server.routers.generation import (
-    cost_estimation,
     end_frames,
     generate,
     grids,
@@ -340,8 +339,8 @@ async def _running_app(app: FastAPI, shutdown: ShutdownController) -> AsyncGener
     worker.text_progress.publish = project_event_service.publish_task_progress
     await project_event_service.start()
     logger.info("ProjectEventService 已启动")
-    assistant.assistant_service.session_manager.set_autonomous_turn_listener(
-        project_event_service.publish_assistant_session_resumed
+    assistant.assistant_service.session_manager.set_activity_listener(
+        project_event_service.publish_assistant_session_activity
     )
 
     stall_probe = start_loop_stall_probe()
@@ -364,7 +363,7 @@ async def _running_app(app: FastAPI, shutdown: ShutdownController) -> AsyncGener
         await stop_official_sync(catalog_sync)
         await stop_loop_stall_probe(stall_probe)
 
-        assistant.assistant_service.session_manager.set_autonomous_turn_listener(None)
+        assistant.assistant_service.session_manager.set_activity_listener(None)
         logger.info("正在停止 ProjectEventService...")
         await project_event_service.shutdown()
         logger.info("ProjectEventService 已停止")
@@ -395,7 +394,7 @@ app = FastAPI(
     description="AI 视频生成工作空间的 Web 管理界面",
     version="1.0.0",
     lifespan=lifespan,
-    dependencies=[Depends(require_valid_project_name)],
+    dependencies=[Depends(require_valid_project_name), Depends(bind_window_origin)],
 )
 
 _allow_origins, _allow_credentials = resolve_cors_policy()
@@ -498,7 +497,6 @@ app.include_router(
     dependencies=[Depends(get_current_user), Depends(require_project_migration_ok)],
     tags=["项目回收站"],
 )
-app.include_router(episodes_view.router, prefix="/api/v1", dependencies=[Depends(get_current_user)], tags=["分集视图"])
 app.include_router(
     episode_management.router, prefix="/api/v1", dependencies=[Depends(get_current_user)], tags=["集管理"]
 )
@@ -521,34 +519,10 @@ app.include_router(
     tags=["资产图"],
 )
 app.include_router(
-    script_review.router,
-    prefix="/api/v1",
-    dependencies=[Depends(get_current_user), Depends(require_project_migration_ok)],
-    tags=["内容确认"],
-)
-app.include_router(
-    prompt_authoring.router,
-    prefix="/api/v1",
-    dependencies=[Depends(get_current_user), Depends(require_project_migration_ok)],
-    tags=["提示词编写"],
-)
-app.include_router(
     episode_planning.router,
     prefix="/api/v1",
     dependencies=[Depends(get_current_user), Depends(require_project_migration_ok)],
     tags=["分集规划"],
-)
-app.include_router(
-    script_plan.router,
-    prefix="/api/v1",
-    dependencies=[Depends(get_current_user), Depends(require_project_migration_ok)],
-    tags=["脚本规划"],
-)
-app.include_router(
-    ad_script.router,
-    prefix="/api/v1",
-    dependencies=[Depends(get_current_user), Depends(require_project_migration_ok)],
-    tags=["广告/短片脚本"],
 )
 app.include_router(
     shot_uploads.router,
@@ -614,9 +588,6 @@ app.include_router(market.router, prefix="/api/v1", dependencies=[Depends(get_cu
 app.include_router(market_submissions.router, prefix="/api/v1", dependencies=[Depends(get_current_user)], tags=["市场"])
 app.include_router(
     official_service.router, prefix="/api/v1", dependencies=[Depends(get_current_user)], tags=["官方服务"]
-)
-app.include_router(
-    cost_estimation.router, prefix="/api/v1", dependencies=[Depends(get_current_user)], tags=["费用估算"]
 )
 app.include_router(
     grids.router,

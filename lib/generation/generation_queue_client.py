@@ -21,21 +21,17 @@ from lib.generation.generation_batch import (
 )
 from lib.generation.generation_queue import (
     TASK_WORKER_LEASE_TTL_SEC,
+    ActiveTaskRequestConflict,
     GenerationQueue,
     cleanup_fresh_generation_batch,
     get_generation_queue,
     read_queue_poll_interval,
 )
-from lib.generation.generation_result import GenerationAction, GenerationProblem
+from lib.generation.generation_result import GenerationAction, GenerationProblem, enqueue_problem
 from lib.i18n import _ as translate_default
 from lib.project.asset_derivatives import DERIVATIVE_TASK_TYPE
 from lib.project.asset_types import ASSET_SPECS
 from lib.project.resource_paths import CHARACTER_DERIVATIVE_RESOURCE_TYPE, resource_id_segments
-from lib.prompts.prompt_utils import (
-    is_structured_image_prompt,
-    is_structured_video_prompt,
-    require_storyboard_scene,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -192,6 +188,11 @@ async def enqueue_and_wait(
     }
 
 
+async def _require_worker_online(queue: GenerationQueue, lease_name: str = "default") -> None:
+    if not await queue.is_worker_online(name=lease_name):
+        raise WorkerOfflineError("queue worker is offline")
+
+
 async def enqueue_task_only(
     *,
     project_name: str,
@@ -210,12 +211,13 @@ async def enqueue_task_only(
     batch_unit_id: str | None = None,
     batch_unit_ids: tuple[str, ...] = (),
     advisory_provider_id: str | None = None,
+    require_worker: bool = True,
     queue: GenerationQueue | None = None,
 ) -> dict[str, Any]:
     queue = queue or get_generation_queue()
 
-    if not await queue.is_worker_online(name=lease_name):
-        raise WorkerOfflineError("queue worker is offline")
+    if require_worker:
+        await _require_worker_online(queue, lease_name)
 
     raw_resource_type = (payload or {}).get("resource_type")
     resource_type = raw_resource_type if isinstance(raw_resource_type, str) and raw_resource_type else None
@@ -265,35 +267,17 @@ async def get_active_tasks_for_resources(
     )
 
 
-_VIDEO_TASK_TYPES = frozenset({"video"})
-_IMAGE_STRUCTURED_TASK_TYPES = frozenset({"storyboard"})
 _TTS_TASK_TYPES = frozenset({"tts"})
 _ASSET_SHEET_TASK_TYPES = frozenset(ASSET_SPECS)
 
 
-def _validate_prompt(task_type: str, prompt: str | dict[str, Any] | None) -> None:
+def _validate_prompt(task_type: str, prompt: object) -> None:
     """Structural prompt validation, provider-agnostic and keyed by task type.
 
     Mirrors (and now owns) the rules that previously lived inline in the WebUI
     routes, so WebUI and SDK enqueue paths can't diverge. Raises
     :class:`TaskSpecValidationError` with an i18n message code on failure.
     """
-    if task_type in _VIDEO_TASK_TYPES:
-        if isinstance(prompt, dict):
-            if not is_structured_video_prompt(prompt):
-                raise TaskSpecValidationError("video_prompt_must_be_string_or_action_object")
-            if not str(prompt.get("action") or "").strip():
-                raise TaskSpecValidationError("video_prompt_action_empty")
-            dialogue = prompt.get("dialogue")
-            if dialogue is not None and not isinstance(dialogue, list):
-                raise TaskSpecValidationError("video_prompt_dialogue_array")
-        elif isinstance(prompt, str):
-            if not prompt.strip():
-                raise TaskSpecValidationError("prompt_text_empty")
-        else:
-            raise TaskSpecValidationError("prompt_must_be_string_or_object")
-        return
-
     if task_type in _ASSET_SHEET_TASK_TYPES:
         if prompt is not None:
             raise ValueError(f"{task_type} tasks read the stored description and take no prompt")
@@ -308,20 +292,8 @@ def _validate_prompt(task_type: str, prompt: str | dict[str, Any] | None) -> Non
             return
         raise TaskSpecValidationError("tts_prompt_must_be_string_or_null")
 
-    if task_type in _IMAGE_STRUCTURED_TASK_TYPES and isinstance(prompt, dict):
-        if not is_structured_image_prompt(prompt):
-            raise TaskSpecValidationError("prompt_must_be_string_or_scene_object")
-        try:
-            require_storyboard_scene(prompt)
-        except ValueError as exc:
-            raise TaskSpecValidationError("prompt_scene_empty") from exc
-        return
-
-    if isinstance(prompt, str):
-        if not prompt.strip():
-            raise TaskSpecValidationError("prompt_text_empty")
-        return
-    raise TaskSpecValidationError("prompt_must_be_string_or_object")
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise TaskSpecValidationError("prompt_text_empty")
 
 
 class TaskSpecValidationError(ValueError):
@@ -383,7 +355,7 @@ class TaskSpec:
         task_type: str,
         media_type: str,
         resource_id: str,
-        prompt: str | dict[str, Any] | None = None,
+        prompt: str | None = None,
         script_file: str | None = None,
         source: str = "skill",
         extra_payload: dict[str, Any] | None = None,
@@ -503,6 +475,7 @@ async def _enqueue_sequentially(
     project_name: str,
     specs: list[TaskSpec],
     stop_on_failure: bool,
+    require_worker: bool,
     user_id: str = DEFAULT_USER_ID,
     batch_id: str | None = None,
     queue: GenerationQueue | None = None,
@@ -554,6 +527,7 @@ async def _enqueue_sequentially(
                 script_file=spec.script_file,
                 source=spec.source,
                 advisory_provider_id=spec.advisory_provider_id,
+                require_worker=require_worker,
                 dependency_task_id=dep_task_id,
                 dependency_group=spec.dependency_group,
                 dependency_index=spec.dependency_index,
@@ -566,6 +540,26 @@ async def _enqueue_sequentially(
                 ),
                 queue=queue,
             )
+        except ActiveTaskRequestConflict as exc:
+            non_busy_error = True
+            code = "generation_active_task_conflict"
+            problem = GenerationProblem(
+                code=code,
+                detail=translate_default(code),
+                action=GenerationAction.WAIT_FOR_TASK,
+                params={"task_id": exc.existing_task_id},
+            )
+            failures.append(
+                BatchTaskResult(
+                    resource_id=spec.unit_id or spec.resource_id,
+                    task_id="",
+                    status="failed",
+                    error=problem.detail,
+                    enqueue_problem=problem,
+                )
+            )
+            failed_resource_ids.add(spec.resource_id)
+            continue
         except AssetResourceBusy as exc:
             busy_error = busy_error or exc
             detail = translate_default(exc.key)
@@ -628,6 +622,7 @@ async def batch_enqueue_only(
     *,
     project_name: str,
     specs: list[TaskSpec],
+    require_worker: bool = True,
     user_id: str = DEFAULT_USER_ID,
     batch_id: str | None = None,
     queue: GenerationQueue | None = None,
@@ -644,6 +639,7 @@ async def batch_enqueue_only(
         project_name=project_name,
         specs=specs,
         stop_on_failure=True,
+        require_worker=require_worker,
         user_id=user_id,
         batch_id=batch_id,
         queue=queue,
@@ -660,7 +656,9 @@ async def save_generation_batch_enqueue_problems(
     user_id: str,
 ) -> None:
     enqueue_problems = {
-        failure.resource_id: failure.enqueue_problem for failure in failures if failure.enqueue_problem is not None
+        failure.resource_id: failure.enqueue_problem or enqueue_problem(None, interrupted=True)
+        for failure in failures
+        if failure.enqueue_problem is not None or failure.enqueue_interrupted
     }
     if enqueue_problems:
         await queue.save_generation_batch_snapshot(
@@ -682,6 +680,8 @@ async def submit_generation_batch(
     user_id: str = DEFAULT_USER_ID,
     origin_session_id: str | None = None,
     origin_tool_call_id: str | None = None,
+    origin_input_command: str | None = None,
+    require_worker: bool = False,
     queue: GenerationQueue | None = None,
 ) -> tuple[GenerationBatchReadModel, list[EnqueuedTask], list[BatchTaskResult]]:
     """Persist one admission result, enqueue its members, mark submitted, and return the durable read model."""
@@ -697,9 +697,14 @@ async def submit_generation_batch(
         user_id=user_id,
         origin_session_id=origin_session_id,
         origin_tool_call_id=origin_tool_call_id,
+        origin_input_command=origin_input_command,
     )
     try:
+        # 即返的持久批次可等 Worker 上线。同步渲染在建批后、入队前检查，离线时清理空批次。
+        if require_worker:
+            await _require_worker_online(queue)
         enqueued, failures = await batch_enqueue_only(
+            require_worker=False,
             project_name=project_name,
             specs=specs,
             user_id=user_id,
@@ -767,6 +772,7 @@ async def batch_enqueue_and_wait(
         project_name=project_name,
         specs=specs,
         stop_on_failure=stop_on_failure,
+        require_worker=True,
         user_id=user_id,
         batch_id=batch_id,
         queue=queue,

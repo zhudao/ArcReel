@@ -22,11 +22,11 @@ from lib.generation.generation_queue import get_generation_queue
 from lib.generation.generation_queue_client import (
     TaskSpec,
     TaskSpecValidationError,
-    batch_enqueue_only,
 )
 from lib.generation.generation_result import (
     GenerationAction,
     GenerationProblemCode,
+    GenerationResultBuilder,
     GenerationSelection,
     GenerationSelectionMode,
     normalize_requested_ids,
@@ -40,24 +40,22 @@ from lib.project.project_change_hints import project_change_source
 from lib.project.project_manager import get_project_manager, is_reference_video_project
 from lib.project.resource_paths import resource_relative_path
 from lib.script.reference_video.request_projection import (
-    ReferenceRequestFactsLookup,
     ReferenceRequestOptions,
     ReferenceUnitRequestProjection,
     configured_reference_request_facts,
     project_reference_unit_request,
 )
 from lib.script.reference_video.script_preview import build_script_preview
-from lib.script.reference_video.unit_capabilities import hydrate_reference_units
 from lib.script.reference_video.voice_settings import VoiceRenderSettings
-from lib.script.script_batch_edit import ScriptBatchEditResult
-from lib.script.script_editor import ScriptEditError, new_item_id
-from lib.speech.speech_composition import admit_script_unit, refresh_video_unit_replan_state
+from lib.script.script_batch_edit import ScriptBatchEditResult, script_revision
+from lib.script.script_editor import ScriptEditError
+from lib.speech.speech_composition import admit_script_unit
 from server.http.auth import CurrentUser
 from server.http.error_handlers import script_edit_detail
 from server.http.i18n import DisplayNamesCatalog, Translator
 from server.routers._validators import reject_retired_query_params
-from server.routers.episodes._script_edits import execute_current_episode_edit, require_script_edit_result
-from server.routers.generation._batch_admission import enqueue_failure_payload, localized_admission_payload
+from server.routers.episodes._script_edits import execute_episode_edit, require_script_edit_result
+from server.routers.generation._batch_admission import localized_admission_payload
 from server.services.admission.cost_estimation import BatchCostEstimate
 from server.services.admission.reference_prompt_preview import render_reference_prompt_preview
 from server.services.admission.video_batch_admission import (
@@ -75,10 +73,10 @@ from server.services.currency.upload_finalize import (
     stage_uploaded_video_stream,
     validate_upload,
 )
+from server.services.media.batch_submission import submit_web_task, submit_web_tasks
 from server.services.tasks.generation_tasks import emit_generation_success_batch
 from server.services.tasks.reference_video_tasks import (
     apply_unit_video_assets,
-    default_unit_duration,
 )
 from server.services.tasks.video_caps import (
     project_video_caps,
@@ -99,6 +97,7 @@ class ScriptPreviewRequest(BaseModel):
 
 
 class AddUnitRequest(BaseModel):
+    base_revision: int = Field(ge=1, strict=True)
     model_config = ConfigDict(extra="forbid")
 
     prompt: str
@@ -165,16 +164,11 @@ async def _project_path(project_name: str) -> Path:
     return await asyncio.to_thread(get_project_manager().get_project_path, project_name)
 
 
-async def _read_script(project_name: str, script_file: str) -> dict:
-    """编辑提交后回读剧本；与 ``_read_episode_script`` 同理可能落盘迁移。"""
-    return await run_sync_transaction(get_project_manager().load_script, project_name, script_file)
-
-
 async def _commit_episode_edit(
     project_name: str,
     episode: int,
     script_file: str,
-    current: dict,
+    base_revision: int,
     operations: list[dict[str, Any]],
 ) -> ScriptBatchEditResult:
     """在工作线程里执行一次剧本编辑：等项目文件锁、写回剧本都不占事件循环。
@@ -184,12 +178,12 @@ async def _commit_episode_edit(
     """
     with project_change_source("webui"):
         return await run_sync_transaction(
-            execute_current_episode_edit,
+            execute_episode_edit,
             get_project_manager(),
             project_name,
             episode,
             script_file,
-            current,
+            base_revision,
             operations,
         )
 
@@ -226,32 +220,6 @@ def _raise_projection_blocker(
     )
 
 
-def _build_unit_dict(
-    *,
-    unit_id: str,
-    prompt: str,
-    duration_seconds: int,
-    note: str | None,
-) -> dict:
-    unit = {
-        "unit_id": unit_id,
-        "text": prompt,
-        "duration_seconds": duration_seconds,
-        "note": note,
-        "generated_assets": {
-            "storyboard_image": None,
-            "storyboard_last_image": None,
-            "grid_id": None,
-            "grid_cell_index": None,
-            "video_clip": None,
-            "video_uri": None,
-            "status": "pending",
-        },
-    }
-    refresh_video_unit_replan_state(unit)
-    return unit
-
-
 def _require_unit_ready(unit: dict, *, ignore_marker: bool = False, allow_blank_draft: bool = False) -> None:
     if is_pending_authoring(unit):
         raise ConflictError(PROMPT_PENDING_CODE, segment_id=str(unit.get("unit_id") or ""))
@@ -266,28 +234,46 @@ async def _unit_capabilities(
     project_name: str,
     project: dict,
     units: list[dict],
-    request_facts: ReferenceRequestFactsLookup | None = None,
 ) -> dict[str, dict[str, object]]:
     """逐单元按可用参考图定桶的服务端结论，随单元一起回给画布。"""
     return await reference_unit_capabilities(
         project,
         await _project_path(project_name),
         units,
-        request_facts=request_facts or reference_request_facts_lookup(project),
+        request_facts=reference_request_facts_lookup(project),
     )
 
 
-async def _unit_capability(
-    project_name: str, project: dict, unit: dict, request_facts: ReferenceRequestFactsLookup | None = None
-) -> dict[str, object]:
-    return (await _unit_capabilities(project_name, project, [unit], request_facts))[str(unit.get("unit_id") or "")]
+async def _unit_write_response(
+    project_name: str,
+    project: dict,
+    base_revision: int,
+    result: ScriptBatchEditResult,
+    unit: dict | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {"units": result.committed_items, "edit_result": result.model_dump(mode="json")}
+    # 只有锁内合入了其他修订，回执才可能带回别的镜头的新正文。普通移动无需重算能力。
+    if result.before_revision != base_revision:
+        capabilities = await _unit_capabilities(project_name, project, result.committed_items)
+        payload["unit_capabilities"] = capabilities
+    elif unit is not None:
+        capabilities = await _unit_capabilities(project_name, project, [unit])
+    else:
+        return payload
+    if unit is not None:
+        payload.update(unit=unit, unit_capability=capabilities[unit["unit_id"]])
+    return payload
 
 
 @router.get("/episodes/{episode}/units")
 async def list_units(project_name: str, episode: int, _t: Translator) -> dict[str, Any]:
     project, script, _sf = await _read_episode_script(project_name, episode, _t)
     units = script.get("video_units") or []
-    return {"units": units, "unit_capabilities": await _unit_capabilities(project_name, project, units)}
+    return {
+        "units": units,
+        "revision": script_revision(script),
+        "unit_capabilities": await _unit_capabilities(project_name, project, units),
+    }
 
 
 @router.post("/episodes/{episode}/units", status_code=status.HTTP_201_CREATED)
@@ -297,49 +283,30 @@ async def add_unit(
     req: AddUnitRequest,
     _t: Translator,
 ) -> dict[str, Any]:
-    project, current, script_file = await _read_episode_script(project_name, episode, _t)
-    request_facts = reference_request_facts_lookup(project)
+    project, _current, script_file = await _read_episode_script(project_name, episode, _t)
 
-    duration_seconds = req.duration_seconds
-    if duration_seconds is None:
-        (hydration,) = await asyncio.to_thread(
-            hydrate_reference_units, project, await _project_path(project_name), [{"text": req.prompt}]
-        )
-        duration_seconds = default_unit_duration(await request_facts(hydration.hydrated_generation_type), project)
-
-    units = current.get("video_units") if isinstance(current.get("video_units"), list) else []
-    if req.after_unit_id is not None:
-        _find_unit(current, req.after_unit_id, _t)
-    unit = _build_unit_dict(
-        unit_id=new_item_id(current),
-        prompt=req.prompt,
-        duration_seconds=int(duration_seconds),
-        note=req.note,
-    )
+    unit = {"text": req.prompt, "duration_seconds": req.duration_seconds, "note": req.note}
     result = await _commit_episode_edit(
         project_name,
         episode,
         script_file,
-        current,
+        req.base_revision,
         [
             {
                 "op": "insert_after",
-                "after_id": req.after_unit_id or (units[-1].get("unit_id") if units else None),
+                "after_id": req.after_unit_id,
                 "item": unit,
             }
         ],
     )
     require_script_edit_result(result)
-    saved = await _read_script(project_name, result.script)
+    saved = {"video_units": result.committed_items}
     inserted = _find_unit(saved, result.affected_ids[0], _t)
-    return {
-        "unit": inserted,
-        "unit_capability": await _unit_capability(project_name, project, inserted, request_facts),
-        "edit_result": result.model_dump(mode="json"),
-    }
+    return await _unit_write_response(project_name, project, req.base_revision, result, inserted)
 
 
 class PatchUnitRequest(BaseModel):
+    base_revision: int = Field(ge=1, strict=True)
     model_config = ConfigDict(extra="forbid")
 
     prompt: str | None = None
@@ -366,56 +333,43 @@ async def patch_unit(
     req: PatchUnitRequest,
     _t: Translator,
 ) -> dict[str, Any]:
-    project, current, script_file = await _read_episode_script(project_name, episode, _t)
-    _find_unit(current, unit_id, _t)
-    fields: dict[str, Any] = {}
+    project, _current, script_file = await _read_episode_script(project_name, episode, _t)
+    fields = req.model_dump(exclude_unset=True, exclude={"base_revision", "prompt"})
     if req.prompt is not None:
         fields["text"] = req.prompt
-    if req.duration_seconds is not None:
-        fields["duration_seconds"] = req.duration_seconds
-    if req.note is not None:
-        fields["note"] = req.note
     if not fields:
-        unit = _find_unit(current, unit_id, _t)
-        return {"unit": unit, "unit_capability": await _unit_capability(project_name, project, unit)}
+        raise HTTPException(status_code=422, detail=_t("script_validation_failed"))
     result = await _commit_episode_edit(
         project_name,
         episode,
         script_file,
-        current,
+        req.base_revision,
         [{"op": "update", "id": unit_id, "fields": fields}],
     )
     require_script_edit_result(result, operation_not_found=True)
-    saved = await _read_script(project_name, result.script)
+    saved = {"video_units": result.committed_items}
     unit = _find_unit(saved, unit_id, _t)
-    return {
-        "unit": unit,
-        "unit_capability": await _unit_capability(project_name, project, unit),
-        "edit_result": result.model_dump(mode="json"),
-    }
+    return await _unit_write_response(project_name, project, req.base_revision, result, unit)
 
 
 @router.delete("/episodes/{episode}/units/{unit_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_unit(
+    base_revision: int,
     project_name: str,
     episode: int,
     unit_id: str,
     _t: Translator,
 ) -> Response:
-    _project, current, script_file = await _read_episode_script(project_name, episode, _t)
-    _find_unit(current, unit_id, _t)
+    _project, _current, script_file = await _read_episode_script(project_name, episode, _t)
     result = await _commit_episode_edit(
-        project_name,
-        episode,
-        script_file,
-        current,
-        [{"op": "remove", "id": unit_id}],
+        project_name, episode, script_file, base_revision, [{"op": "remove", "id": unit_id}]
     )
     require_script_edit_result(result, operation_not_found=True)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 class MoveUnitRequest(BaseModel):
+    base_revision: int = Field(ge=1, strict=True)
     model_config = ConfigDict(extra="forbid")
 
     after_unit_id: str | None = Field(min_length=1)
@@ -430,20 +384,16 @@ async def move_unit(
     _t: Translator,
 ) -> dict[str, Any]:
     """把单元移到 ``after_unit_id`` 之后，按当前剧本 revision 执行 ``move_after``；单元连同产物一起移动。"""
-    _project, current, script_file = await _read_episode_script(project_name, episode, _t)
-    _find_unit(current, unit_id, _t)
-    if req.after_unit_id is not None:
-        _find_unit(current, req.after_unit_id, _t)
+    project, _current, script_file = await _read_episode_script(project_name, episode, _t)
     result = await _commit_episode_edit(
         project_name,
         episode,
         script_file,
-        current,
+        req.base_revision,
         [{"op": "move_after", "id": unit_id, "after_id": req.after_unit_id}],
     )
-    require_script_edit_result(result)
-    moved = (await _read_script(project_name, result.script))["video_units"]
-    return {"units": moved, "edit_result": result.model_dump(mode="json")}
+    require_script_edit_result(result, operation_not_found=req.after_unit_id != unit_id)
+    return await _unit_write_response(project_name, project, req.base_revision, result)
 
 
 @router.get("/episodes/{episode}/units/{unit_id}/duration-precheck")
@@ -601,19 +551,9 @@ async def generate_unit(
     except TaskSpecValidationError as exc:
         raise HTTPException(status_code=400, detail=_t(exc.code, **exc.params)) from exc
 
-    result = await get_generation_queue().enqueue_task(
-        project_name=project_name,
-        task_type=spec.task_type,
-        media_type=spec.media_type,
-        resource_id=spec.resource_id,
-        payload=spec.payload,
-        script_file=spec.script_file,
-        source="webui",
-        user_id=user.id,
-    )
+    result = await submit_web_task(get_generation_queue(), project_name, user.id, spec)
     return {
-        "task_id": result["task_id"],
-        "deduped": result.get("deduped", False),
+        **result,
         "projection": {**projection.to_advisory_payload(), "problems": _problem_payload(projection, _t, names)},
     }
 
@@ -624,6 +564,8 @@ async def _admit_units_batch(
     user_id: str,
     body: GenerateUnitsBatchRequest,
     _t: Translator,
+    *,
+    preview: bool = True,
 ) -> tuple[BatchAdmission, GenerationSelection, list[dict[str, Any]], str]:
     """Resolve one batch request's targets and admit them, without creating anything.
 
@@ -670,6 +612,7 @@ async def _admit_units_batch(
         for unit_id in selection.unmatched_ids
     ]
     admission = await admit_reference_video_batch(
+        preview=preview,
         project_name=project_name,
         project=project,
         project_path=project_path,
@@ -738,10 +681,12 @@ async def generate_units_batch(
     targets that never reached the queue.
     """
 
-    admission, selection, targets, script_file = await _admit_units_batch(project_name, episode, user.id, req, _t)
+    admission, selection, targets, script_file = await _admit_units_batch(
+        project_name, episode, user.id, req, _t, preview=False
+    )
     payload = localized_admission_payload(admission, _t, names)
     payload["skipped_unit_ids"] = _skipped_unit_ids(selection)
-    if admission.decision is not BatchAdmissionDecision.ADMITTED:
+    if admission.decision is not BatchAdmissionDecision.ADMITTED or not targets:
         payload["task_ids"] = []
         payload["task_ids_by_unit"] = {}
         payload["enqueue_failures"] = []
@@ -762,16 +707,20 @@ async def generate_units_batch(
             **(spec.payload or {}),
             "reference_request_options": options.to_payload(),
         }
-    enqueued, enqueue_failures = await batch_enqueue_only(
-        project_name=project_name,
-        specs=specs,
-        user_id=user.id,
-        queue=get_generation_queue(),
-    )
-    payload["enqueue_failures"] = [enqueue_failure_payload(failure, _t) for failure in enqueue_failures]
-    payload["task_ids"] = [item.task_id for item in enqueued]
-    payload["task_ids_by_unit"] = {item.resource_id: item.task_id for item in enqueued}
-    payload["deduped"] = bool(enqueued) and all(item.deduped for item in enqueued)
+    builder = GenerationResultBuilder(admission.operation, admission.selection)
+    for state in selection.skipped:
+        builder.skip(state)
+    admission.record_blocked_units(builder)
+    batch = await submit_web_tasks(get_generation_queue(), project_name, user.id, specs, preflight=builder.build())
+    payload["generation_batch"] = batch
+    payload["enqueue_failures"] = [
+        {"unit_id": m.unit_id, "problem": {**m.problem.model_dump(exclude={"detail"}), "message": _t(m.problem.code)}}
+        for m in batch.members
+        if m.problem and m.receipt != "blocked"
+    ]
+    payload["task_ids"] = [m.task_id for m in batch.members if m.task_id]
+    payload["task_ids_by_unit"] = {m.unit_id: m.task_id for m in batch.members if m.task_id}
+    payload["deduped"] = bool(payload["task_ids"]) and all(m.deduped for m in batch.members if m.receipt != "blocked")
     return payload
 
 

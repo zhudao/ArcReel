@@ -10,6 +10,7 @@ import threading
 import uuid
 from collections.abc import AsyncGenerator, Callable, Collection, Mapping
 from contextlib import asynccontextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal
@@ -30,6 +31,7 @@ from lib.generation.generation_batch import (
     validate_blocked_items,
 )
 from lib.generation.render_lane import RENDER_MEDIA_TYPE, RENDER_PROVIDER_ID
+from lib.generation.request_identity import request_input
 from lib.generation.task_terminal_events import TERMINAL_TASK_STATUSES, emit_task_terminal_events
 from lib.infra.async_thread import run_noninterruptible_async, run_sync_transaction
 from lib.project.asset_derivatives import DERIVATIVE_TASK_TYPE
@@ -39,6 +41,7 @@ from lib.project.project_migration_guard import assert_project_migration_ok
 if TYPE_CHECKING:
     from lib.artifacts.artifact_activation import ArtifactCurrencyResolver
     from lib.config.resolver import ConfigResolver, ProviderModel, VideoGenerationType
+    from lib.script.reference_video.execution_checkpoint import VideoSubmissionCheckpoint
     from lib.script.reference_video.request_projection import ReferenceUnitRequestProjection
 
 logger = logging.getLogger(__name__)
@@ -69,16 +72,9 @@ def _render_request_facts(payload: dict[str, Any] | None) -> dict[str, Any]:
     return dict(payload or {})
 
 
-def _voice_sample_request_facts(payload: dict[str, Any] | None) -> dict[str, Any]:
-    """声音样例按音色与台词区分候选请求；不同参数不静默去重到在途旧候选。"""
-    data = payload or {}
-    return {"voice": data.get("voice"), "prompt": data.get("prompt")}
-
-
-def _reference_request_facts(payload: dict[str, Any] | None) -> dict[str, Any]:
-    from lib.script.reference_video.request_projection import ReferenceRequestOptions
-
-    return ReferenceRequestOptions.from_payload(payload or {}).to_payload()
+def _media_request_facts(payload: dict[str, Any] | None) -> dict[str, Any]:
+    # 剧本别名由队列键归一。未指定的可选参数与显式 null 等价。
+    return {k: v for k, v in (payload or {}).items() if k != "script_file" and v is not None and v != {}}
 
 
 class TaskType(StrEnum):
@@ -97,34 +93,28 @@ class TaskType(StrEnum):
     IMAGE_EDIT = "image_edit"
     VOICE_SAMPLE = "voice_sample"
     TEXT_EPISODE_PLAN = "text_episode_plan"
-    TEXT_EPISODE_SCRIPT = "text_episode_script"
-    TEXT_DRAMA_SCRIPT_PLAN = "text_drama_script_plan"
-    TEXT_NARRATION_SCRIPT_PLAN = "text_narration_script_plan"
-    TEXT_REFERENCE_SCRIPT_PLAN = "text_reference_script_plan"
+    TEXT_SCRIPT_WRITING = "text_script_writing"
     RENDER_FINAL_CUT = "render_final_cut"
     RENDER_JIANYING_DRAFT = "render_jianying_draft"
 
 
 type DedupeFactExtractor = Callable[[dict[str, Any] | None], dict[str, Any]]
 
-DEDUPE_FACT_EXTRACTORS: Mapping[TaskType, DedupeFactExtractor | None] = {
-    TaskType.STORYBOARD: None,
-    TaskType.GRID: None,
-    TaskType.TTS: None,
-    TaskType.VIDEO: None,
-    TaskType.REFERENCE_VIDEO: _reference_request_facts,
-    TaskType.CHARACTER: None,
-    TaskType.SCENE: None,
-    TaskType.PROP: None,
-    TaskType.PRODUCT: None,
-    TaskType.CHARACTER_DERIVATIVE: None,
-    TaskType.IMAGE_EDIT: None,
-    TaskType.VOICE_SAMPLE: _voice_sample_request_facts,
+DEDUPE_FACT_EXTRACTORS: Mapping[TaskType, DedupeFactExtractor] = {
+    TaskType.STORYBOARD: _media_request_facts,
+    TaskType.GRID: _media_request_facts,
+    TaskType.TTS: _media_request_facts,
+    TaskType.VIDEO: _media_request_facts,
+    TaskType.REFERENCE_VIDEO: _media_request_facts,
+    TaskType.CHARACTER: _media_request_facts,
+    TaskType.SCENE: _media_request_facts,
+    TaskType.PROP: _media_request_facts,
+    TaskType.PRODUCT: _media_request_facts,
+    TaskType.CHARACTER_DERIVATIVE: _media_request_facts,
+    TaskType.IMAGE_EDIT: _media_request_facts,
+    TaskType.VOICE_SAMPLE: _media_request_facts,
     TaskType.TEXT_EPISODE_PLAN: text_task_request_facts,
-    TaskType.TEXT_EPISODE_SCRIPT: text_task_request_facts,
-    TaskType.TEXT_DRAMA_SCRIPT_PLAN: text_task_request_facts,
-    TaskType.TEXT_NARRATION_SCRIPT_PLAN: text_task_request_facts,
-    TaskType.TEXT_REFERENCE_SCRIPT_PLAN: text_task_request_facts,
+    TaskType.TEXT_SCRIPT_WRITING: text_task_request_facts,
     TaskType.RENDER_FINAL_CUT: _render_request_facts,
     TaskType.RENDER_JIANYING_DRAFT: _render_request_facts,
 }
@@ -135,7 +125,7 @@ if _missing_dedupe_task_types := set(TaskType) - set(DEDUPE_FACT_EXTRACTORS):
     )
 
 
-def resolve_dedupe_fact_extractor(task_type: str) -> DedupeFactExtractor | None:
+def resolve_dedupe_fact_extractor(task_type: str) -> DedupeFactExtractor:
     try:
         resolved = TaskType(task_type)
     except ValueError as exc:
@@ -144,7 +134,7 @@ def resolve_dedupe_fact_extractor(task_type: str) -> DedupeFactExtractor | None:
 
 
 class ActiveTaskRequestConflict(RuntimeError):
-    """An active video task owns the resource with different request facts."""
+    """An active task owns the resource with different request facts."""
 
     def __init__(self, *, resource_id: str, existing_task_id: str) -> None:
         self.resource_id = resource_id
@@ -364,14 +354,44 @@ async def resolve_video_execution_for_queued_task(
     return resolved, generation_type
 
 
+def _request_model_settings(project: dict, resolved: ProviderModel, media_type: str) -> list[str | None]:
+    from lib.config.resolver import project_image_quality, project_resolution
+
+    return [
+        project_resolution(project, resolved.provider_id, resolved.model_id),
+        project_image_quality(project, resolved.provider_id, resolved.model_id) if media_type == "image" else None,
+    ]
+
+
+# 仅执行器派发期间绑定。预检、估算和取回已提交的结果都不持有认领身份。
+claimed_media_task: ContextVar[dict[str, Any] | None] = ContextVar("claimed_media_task", default=None)
+
+
+def _updated_request_payload(
+    task_id: str, project: dict, model: ProviderModel, basis: str | None
+) -> dict[str, Any] | None:
+    """只按本次认领实际冻结的输入和模型更新，直接执行与结果取回不改队列。"""
+    task = claimed_media_task.get()
+    if not task or task.get("task_id") != task_id or "_request_identity" not in task:
+        return None
+    settings = _request_model_settings(project, model, task["media_type"])
+    identity = [model.provider_id, model.model_id, settings, basis]
+    if identity == task["_request_identity"]:
+        return None
+    return {**task["payload"], "_request_identity": identity}
+
+
 async def _derive_execution_model_for_enqueue(
     *,
     project_name: str | None,
+    projects: ProjectManager | None,
+    has_references: bool,
+    session_factory: Any,
     payload: dict[str, Any] | None,
     task_type: str,
     media_type: str,
     resource_id: str | None,
-) -> tuple[ProviderModel, VideoGenerationType | None] | None:
+) -> tuple[ProviderModel, list[str | None] | None] | None:
     """入队时按 project + payload 派生任务的 advisory provider 与视频桶。
 
     ``provider_id`` 落 task 行，worker 认领时按它做池满过滤与槽位归属；两种视频生成模式都只保存
@@ -387,21 +407,19 @@ async def _derive_execution_model_for_enqueue(
         return None
     is_video = media_type == "video" or task_type in ("video", "reference_video")
     is_audio = media_type == "audio" or task_type == "tts"
-    video_generation_type: VideoGenerationType | None = None
     try:
         from lib.config.resolver import ConfigResolver, ProviderModel
-        from lib.db import async_session_factory
         from lib.project.project_manager import get_project_manager
         from lib.video_runtime.audio import AudioRuntime
         from lib.video_runtime.image_resolution import ImageRuntime
 
         project: dict | None = None
         if project_name:
-            project = await asyncio.to_thread(lambda: get_project_manager().load_project(project_name))
+            project = await asyncio.to_thread(lambda: (projects or get_project_manager()).load_project(project_name))
 
-        resolver = ConfigResolver(async_session_factory)
+        resolver = ConfigResolver(session_factory)
         if is_video:
-            resolved, video_generation_type = await resolve_video_execution_for_queued_task(
+            resolved, _ = await resolve_video_execution_for_queued_task(
                 resolver=resolver,
                 project=project,
                 project_name=project_name,
@@ -412,18 +430,19 @@ async def _derive_execution_model_for_enqueue(
         elif is_audio:
             resolved = await AudioRuntime(resolver).read_identity(project, payload or {})
         else:
-            generation_type = "i2i" if task_type in I2I_ONLY_TASK_TYPES else "t2i"
+            generation_type = "i2i" if has_references or task_type in I2I_ONLY_TASK_TYPES else "t2i"
             resolved, _ = await ImageRuntime(resolver).read_identity(project, generation_type, payload=payload or {})
+        settings = _request_model_settings(project or {}, resolved, media_type)
     except ModelNotInCatalogError as exc:
         from lib.config.resolver import ProviderModel
 
-        return ProviderModel(exc.provider_id, exc.model_id), video_generation_type
+        return ProviderModel(exc.provider_id, exc.model_id), None
     except Exception:
         logger.debug("入队时派生执行身份失败，留 NULL 由 worker 兜底", exc_info=True)
         return None
     if not resolved.provider_id:
         return None
-    return resolved, video_generation_type
+    return resolved, settings
 
 
 I2I_ONLY_TASK_TYPES: frozenset[str] = frozenset({"image_edit", DERIVATIVE_TASK_TYPE})
@@ -569,23 +588,64 @@ class GenerationQueue:
         if task_type == "reference_video":
             payload = reference_video_enqueue_payload(payload, script_file=script_file)
 
-        if provider_id is None:
+        dedupe_extractor = resolve_dedupe_fact_extractor(task_type)
+        basis = None
+        has_references = False
+        settings = None
+        if dedupe_extractor is _media_request_facts:
+            try:
+                basis, has_references = await asyncio.to_thread(
+                    request_input,
+                    self._project_manager,
+                    project_name,
+                    task_type,
+                    resource_id,
+                    script_file,
+                    payload or {},
+                )
+            except KeyError, ValueError, FileNotFoundError:
+                # 缺少前序产物时仍能排队；执行前按实际输入重新准入。
+                basis = None
+        # 准入时的供应商只提示调度。入队能解析时，去重用同一次解析的供应商和模型。
+        advisory_provider_id = provider_id
+        model = None
+        if provider_id is None or dedupe_extractor is _media_request_facts:
             derived = await _derive_execution_model_for_enqueue(
                 project_name=project_name,
+                projects=self._project_manager,
+                has_references=has_references,
+                session_factory=self.session_factory,
                 payload=payload,
                 task_type=task_type,
                 media_type=media_type,
                 resource_id=resource_id,
             )
             if derived is not None:
-                execution_model, _video_generation_type = derived
+                execution_model, settings = derived
                 provider_id = execution_model.provider_id
+                model = execution_model.model_id
 
-        dedupe_extractor = resolve_dedupe_fact_extractor(task_type)
-        requested_facts = dedupe_extractor(payload) if dedupe_extractor is not None else None
+        if dedupe_extractor is _media_request_facts:
+            payload = {
+                **(payload or {}),
+                "_request_identity": [provider_id, model, settings, basis],
+            }
+
+        def _request_facts(data: dict[str, Any] | None) -> dict[str, Any]:
+            facts = dedupe_extractor(data)
+            # 有剧本依据时，执行器从剧本取正文和时长。保留种子、服务档位等实际请求选项。
+            if basis is not None:
+                if task_type == "video":
+                    facts = without_video_execution_identity(facts)
+                    facts.pop("duration_seconds", None)
+                if task_type in ("video", "storyboard", "tts"):
+                    facts.pop("prompt", None)
+            return facts
+
+        requested_facts = _request_facts(payload)
 
         def _guard_deduped(existing_payload: dict[str, Any], existing_task_id: str) -> None:
-            if dedupe_extractor is not None and dedupe_extractor(existing_payload) != requested_facts:
+            if _request_facts(existing_payload) != requested_facts:
                 raise ActiveTaskRequestConflict(resource_id=resource_id, existing_task_id=existing_task_id)
 
         if task_type == "image_edit" and resource_type is None:
@@ -618,7 +678,7 @@ class GenerationQueue:
                     dependency_group=dependency_group,
                     dependency_index=dependency_index,
                     user_id=user_id,
-                    provider_id=provider_id,
+                    provider_id=advisory_provider_id or provider_id,
                     batch_id=batch_id,
                     batch_unit_id=batch_unit_id,
                     batch_unit_ids=batch_unit_ids,
@@ -630,12 +690,25 @@ class GenerationQueue:
             async with asset_admission_locks(project_name, asset):
                 await asyncio.to_thread(asset.require_host, project_name, self._project_manager)
                 result = await _enqueue()
-        elif task_type in {"tts", "video", "reference_video"} and script_file:
+        elif task_type in {"tts", "video", "reference_video", "storyboard", "image_edit"} and script_file:
             async with generation_admission_lock(
                 project_name=project_name,
                 script_file=script_file,
                 resource_id=resource_id,
             ):
+                # 重画与指令编辑写入同一分镜图，但数据库的活动键包含任务类型。
+                if task_type == "storyboard" or (task_type == "image_edit" and resource_type == "storyboard"):
+                    editing = task_type == "image_edit"
+                    other = await self.get_active_tasks_for_resources(
+                        project_name=project_name,
+                        user_id=user_id,
+                        script_file=script_file,
+                        resource_ids=[resource_id],
+                        task_type="storyboard" if editing else "image_edit",
+                        resource_type=None if editing else "storyboard",
+                    )
+                    if other:
+                        raise ActiveTaskRequestConflict(resource_id=resource_id, existing_task_id=other[0]["task_id"])
                 result = await _enqueue()
         else:
             result = await _enqueue()
@@ -658,6 +731,7 @@ class GenerationQueue:
         submission_state: str = "submitting",
         origin_session_id: str | None = None,
         origin_tool_call_id: str | None = None,
+        origin_input_command: str | None = None,
     ) -> str:
         validate_blocked_items(requested, blocked)
         batch_id = uuid.uuid4().hex
@@ -676,6 +750,7 @@ class GenerationQueue:
                     submission_state=submission_state,
                     origin_session_id=origin_session_id,
                     origin_tool_call_id=origin_tool_call_id,
+                    origin_input_command=origin_input_command,
                 )
         except BaseException as failure:
             self._active_submitting_batches.discard(batch_id)
@@ -918,9 +993,25 @@ class GenerationQueue:
         async with self._task_repo() as repo:
             await repo.persist_provider_job_id(task_id, job_id, endpoint=endpoint, base_url=base_url)
 
-    async def persist_execution_checkpoint(self, task_id: str, checkpoint: dict[str, Any], provider_id: str) -> None:
+    async def refresh_running_request(
+        self, task_id: str | None, project: dict, model: ProviderModel, basis: str | None
+    ) -> None:
+        if task_id is not None and (payload := _updated_request_payload(task_id, project, model, basis)):
+            async with self._task_repo() as repo:
+                await repo.update_running_request_identity(task_id, payload)
+
+    async def persist_execution_checkpoint(
+        self, checkpoint: VideoSubmissionCheckpoint, *, project: dict, request_basis: str
+    ) -> None:
+        from lib.config.resolver import ProviderModel
+
+        # 只有赢得提交权的检查点才能同时更新在途请求，取回结果时不再投影项目。
+        model = ProviderModel(checkpoint.provider_id, checkpoint.provider_model_id)
+        payload = _updated_request_payload(checkpoint.task_id, project, model, request_basis)
         async with self._task_repo() as repo:
-            await repo.persist_execution_checkpoint(task_id, checkpoint, provider_id)
+            await repo.persist_execution_checkpoint(
+                checkpoint.task_id, checkpoint.to_dict(), checkpoint.provider_id, payload=payload
+            )
 
     async def persist_execution_provider_id(self, task_id: str, provider_id: str) -> None:
         async with self._task_repo() as repo:

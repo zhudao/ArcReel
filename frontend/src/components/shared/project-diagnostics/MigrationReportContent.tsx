@@ -49,6 +49,16 @@ function adjustmentText(t: TFunction, item: WorkflowMigrationAdjustment, episode
           });
     case "history_conflict_preserved":
       return t("dashboard:migration_adjustment_history_conflict_preserved");
+    case "source_original_preserved":
+      return t("dashboard:migration_adjustment_source_original_preserved", { file: item.file ?? "" });
+    case "source_unresolved":
+      return item.episode === null
+        ? t("dashboard:migration_adjustment_split_unresolved", { file: item.file ?? "" })
+        : t("dashboard:migration_adjustment_source_unresolved", { episode });
+    case "prompt_original_preserved":
+      return t("dashboard:migration_adjustment_prompt_original_preserved", { file: item.file ?? "" });
+    case "script_plan_discarded":
+      return t("dashboard:migration_adjustment_script_plan_discarded", { episode, file: item.file ?? "" });
     case "retired_draft_trashed":
       return t("dashboard:migration_adjustment_retired_draft_trashed", { episode, file: item.file ?? "" });
     case "draft_name_conflict_resolved":

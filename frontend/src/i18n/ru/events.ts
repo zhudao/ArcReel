@@ -23,7 +23,6 @@ export default {
   "label.project_settings": 'Настройки проекта',
   "label.overview": 'Обзор проекта',
   "label.episode": '{{episode_name}}',
-  "label.script_plan": 'План сценария серии «{{episode_name}}»',
 
   "entity.project": 'проекты',
   "entity.character": 'персонажи',
@@ -35,9 +34,7 @@ export default {
   "entity.shot": 'кадры',
   "entity.reference_unit": 'видеофрагменты',
   "entity.episode": 'серии',
-  "entity.script_plan": 'планы сценария',
   "entity.overview": 'обзоры проекта',
-  "entity.draft": 'результаты плана сценария',
   "entity.grid": 'многопанельные раскадровки',
   "entity.task": 'задачи',
   "entity.fallback": 'элементы',
@@ -56,29 +53,10 @@ export default {
   "single.deleted": 'Удалено: {{label}}',
   "single.updated": 'Обновлено: {{label}}',
 
-  "deferred.storyboard_ready":
-    'ИИ только что сгенерировал изображение раскадровки: {{label}}. Нажмите, чтобы посмотреть',
-  "deferred.video_ready":
-    'ИИ только что сгенерировал видео: {{label}}. Нажмите, чтобы посмотреть',
-  "deferred.generated": 'Готово: {{label}}',
-  "deferred.completed": 'Завершено: {{label}}',
-  "deferred.created": 'ИИ только что добавил: {{label}}. Нажмите, чтобы посмотреть',
-  "deferred.deleted": 'ИИ только что удалил: {{label}}. Нажмите, чтобы посмотреть',
-  "deferred.updated": 'ИИ только что обновил: {{label}}. Нажмите, чтобы посмотреть',
-
   "group.generated": 'Сгенерировано: {{entity}} ({{count}}) — {{summary}}',
   "group.created": 'Добавлено: {{entity}} ({{count}}) — {{summary}}',
   "group.deleted": 'Удалено: {{entity}} ({{count}}) — {{summary}}',
   "group.updated": 'Обновлено: {{entity}} ({{count}}) — {{summary}}',
-
-  "group_deferred.generated":
-    'ИИ только что сгенерировал: {{entity}} ({{count}}) — {{summary}}. Нажмите, чтобы посмотреть',
-  "group_deferred.created":
-    'ИИ только что добавил: {{entity}} ({{count}}) — {{summary}}. Нажмите, чтобы посмотреть',
-  "group_deferred.deleted":
-    'ИИ только что удалил: {{entity}} ({{count}}) — {{summary}}. Нажмите, чтобы посмотреть',
-  "group_deferred.updated":
-    'ИИ только что обновил: {{entity}} ({{count}}) — {{summary}}. Нажмите, чтобы посмотреть',
 
   "list.separator": ", ",
   "list.more_suffix": " и другие",

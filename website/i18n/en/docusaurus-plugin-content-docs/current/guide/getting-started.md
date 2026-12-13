@@ -133,15 +133,15 @@ On the project list page, click **New Project**.
 
 #### Novel {#source-novel}
 
-Upload a short chapter as whole-source text, then plan the episodes to produce. You can also use a self-contained excerpt as the source text for one episode.
+In **Script**, open **Episode source**. Choose a file, drop it onto the text area, or paste text. Review and save. On the first import, ArcReel tries to generate story settings with the text model. The source stays saved if generation fails.
 
 #### Finished Screenplay {#source-screenplay}
 
-Use Drama mode and upload the script with its characters, scenes, and dialogue. Set the source type to Screenplay, then check dialogue and voice-over against the original during content confirmation.
+If the original includes characters, scenes and dialogue, select **Screenplay**. You can change the source type for any episode independently of the project’s creative mode.
 
-#### Ad or Short Video {#source-ad}
+#### Ad {#source-ad}
 
-In an Ad / Short Video project, enter the creative direction and target duration in the project overview. If the video features a product, add it and upload its source images.
+An ad has one episode. Enter the brief and target duration in the wizard. You can leave the brief blank and add it later in **Script → Episode source**. To show a product, add it in **Assets** and upload its original photos.
 
 ### 4.2 Choose a Content Mode {#choose-content-mode}
 
@@ -157,13 +157,17 @@ Work through the process in stages instead of asking it to "generate the entire 
 
 ### 5.1 Content Analysis {#content-analysis}
 
-Tell the Agent the aspect ratio, audience, and target duration. In Narration or Drama projects, confirm the source text and production scope in Episodes. An ad or short video can start from the creative direction and products in the overview.
+Tell the Agent the aspect ratio, audience, and target duration. In Narration or Drama projects, confirm the source text and production scope in Script. For an ad, check the audience and selling points in the episode source.
 
 ### 5.2 Episodes and Script {#episodes-and-script}
 
-After choosing **Stop planning** in Episodes, you can close the popover or leave the page. The current section finishes, and the episodes planned so far are kept. When replanning, choose **Stop generating** to keep the candidate generated so far. You can resume from the saved progress later.
+For a long work, open **Split book** and import the book. Place the cursor at the end of an episode and choose **Create episode up to cursor**, or use the text model to split the rest. Both options append episodes. Editing, moving or deleting an episode leaves the split position unchanged. Writing and splitting work without a video model.
 
-Open the episode you want to produce. In Narration and Drama projects, run Script Planning, then check shot durations, dialogue, and newly identified assets in Content Review. Choose **Confirm Script** to create the formal script (or **Replace Existing Script** when a formal script already exists). Ads and short videos generate a formal script directly. Check the result in the workspace. See [Content Structure](./workflows.md#stage-content-structure) for review criteria.
+In **Compare**, choose **Locate passage** to select a shot’s excerpt. If the excerpt is missing, the shot shows **Not linked yet**. Use a selection to create a shot or append it to your Agent draft for review before sending.
+
+If another window or the Agent changed this episode’s source, your input stays in the editor. Review the latest text before saving again. Only the current source is kept.
+
+Choose an episode. Start with a blank script or ask the Agent to edit the existing script. Check shot durations, dialogue and asset references. For an ad, also check product references.
 
 ### 5.3 Character, Scene, and Prop Assets {#character-scene-prop-assets}
 
@@ -187,7 +191,7 @@ In a Narration project, select TTS narration in Project Settings and choose the 
 
 ## 6. Monitor Tasks and Costs {#tasks-and-cost}
 
-Open Usage Records from the workspace header to see calls in progress, outcomes, usage, and reference costs. If the active task list is marked incomplete, it shows only some of the queued and running tasks. The project overview estimates costs from the current script. The provider bill gives the final charges.
+Open Usage Records from the workspace header to see calls in progress, outcomes, usage, and reference costs. If the active task list is marked incomplete, it shows only some of the queued and running tasks. The estimate covers only eligible targets for this operation. You can still submit when the price is unknown.
 
 If generation fails, expand the error and task details. When a finished video cannot be retrieved, use Retry Download if the task panel offers it. See [task states and recovery](./faq.md#task-states) for other failures.
 

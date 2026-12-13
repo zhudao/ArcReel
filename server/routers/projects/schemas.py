@@ -4,7 +4,7 @@ import logging
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 logger = logging.getLogger(__name__)
 
@@ -15,17 +15,16 @@ from lib.episode.episode_target_duration import (
     MIN_EPISODE_TARGET_DURATION,
     is_valid_episode_target_duration,
 )
-from lib.episode.source_kinds import SourceKind
+from lib.project.project_summary import (
+    EpisodeProductionStatus,
+    EpisodeScriptStatus,
+    EpisodesSummary,
+)
 from lib.speech.narration_config import (
     POST_PRODUCTION,
     NarrationDelivery,
 )
 from lib.speech.speech_rate import MAX_SPEECH_RATE_UPS, MIN_SPEECH_RATE_UPS, is_valid_speech_rate
-from lib.workflow.workflow_state import (
-    EpisodeProductionStatus,
-    EpisodeScriptStatus,
-    EpisodesSummary,
-)
 from server.http.i18n import Translator
 
 router = APIRouter()
@@ -136,13 +135,19 @@ PatchDuration = Annotated[int | None, BeforeValidator(_reject_invalid_duration_t
 
 
 class UpdateProjectRequest(BaseModel):
+    @model_validator(mode="before")
+    @classmethod
+    def reject_legacy_brief(cls, value: Any) -> Any:
+        if isinstance(value, dict) and "brief" in value:
+            raise ValueError("Use the episode source endpoint with its revision")
+        return value
+
     title: str | None = None
     style: str | None = None
     aspect_ratio: str | None = None
     default_duration: PatchDuration = Field(default=None, gt=0)
     episode_target_duration: PatchDuration = None
     target_duration: PatchDuration = Field(default=None, gt=0)
-    brief: str | None = None
     grid_storyboard: bool | None = None
     video_backend: str | None = None
     video_provider_i2v: str | None = None
@@ -204,6 +209,7 @@ class InsertScriptItemRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     script_file: str
+    base_revision: int = Field(ge=1, strict=True)
     after_id: str | None = Field(default=None, min_length=1)
     novel_text: str | None = None
 
@@ -212,26 +218,31 @@ class MoveScriptItemRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     script_file: str
+    base_revision: int = Field(ge=1, strict=True)
     after_id: str | None = Field(min_length=1)
 
 
 class UpdateSceneRequest(BaseModel):
     script_file: str
+    base_revision: int = Field(ge=1, strict=True)
     updates: dict
 
 
 class UpdateShotRequest(BaseModel):
     script_file: str
+    base_revision: int = Field(ge=1, strict=True)
     updates: dict
 
 
 class UpdateSegmentRequest(BaseModel):
     script_file: str
+    base_revision: int = Field(ge=1, strict=True)
     duration_seconds: int | None = None
     segment_break: bool | None = None
     novel_text: str | None = None
-    image_prompt: dict | str | None = None
-    video_prompt: dict | str | None = None
+    utterances: list[dict] | None = None
+    image_prompt: str | None = None
+    video_prompt: str | None = None
     note: str | None = None
     characters_in_segment: list[str] | None = None
     scenes: list[str] | None = None
@@ -249,12 +260,6 @@ class UpdateEpisodeRequest(BaseModel):
     title: str
 
 
-class UpdateEpisodeSourceRequest(BaseModel):
-    text: str
-    source_kind: SourceKind | None = None
-    confirm: bool = False
-
-
 __all__ = [
     "CreateProjectRequest",
     "EpisodePatch",
@@ -263,7 +268,6 @@ __all__ = [
     "PatchDuration",
     "RegisteredCount",
     "UpdateEpisodeRequest",
-    "UpdateEpisodeSourceRequest",
     "UpdateOverviewRequest",
     "UpdateProjectRequest",
     "UpdateSceneRequest",

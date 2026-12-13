@@ -14,6 +14,14 @@ ArcReel 默认贡献者使用 coding Agent 辅助开发。仓库根目录的 `AG
 
 ## 本地开发环境
 
+在 Windows 上使用 Claude Code 时，若 `.claude/rules` 被检出为普通文件，请先在 Windows 设置中启用开发人员模式，再用 Git for Windows 将仓库克隆到新的本地 NTFS 目录，保留符号链接。
+
+```powershell
+git clone -c core.symlinks=true https://github.com/ArcReel/ArcReel.git ArcReel-links
+cd ArcReel-links
+Test-Path .claude/rules/testing.md  # 应返回 True
+```
+
 ```bash
 # 前置要求：Python 3.14+, Node.js 26.14.0+, uv, pnpm（ffmpeg 随 Python 依赖 imageio-ffmpeg 安装）
 # 文档站 website/ 的 Node 版本固定于 website/.node-version
@@ -157,6 +165,14 @@ chore: 构建/工具变更
 标题格式为 `type(scope): 摘要`，其中 scope 可省略。采用 Squash merge 时，PR 标题会直接作为 changelog 条目：请描述用户可感知的收益，范围词使用产品术语而非实现术语（如 status_code、内部类名等），并如实限定范围。type 取值与 changelog 分类见下文「发版流程」与 `.release-please-config.json`。
 
 ## 发版流程
+
+`main` 是 1.0 开发主干。0.x 紧急修复提交到从 `v0.40.0` 建立的 `release/0.40`，后续 0.x 补丁版本也从该分支发布。发布 0.x 补丁版本前，先将公开技能同步工作流的更新移植到维护分支，确保发布标签包含该工作流。
+
+GitHub Release 发布时，公开技能镜像同步该版本标签中的技能。需要手动重跑同步时，在下列命令中把 `<tag>` 换成已发布的标签。
+
+```bash
+gh workflow run sync-public-skills.yml --ref <tag>
+```
 
 版本号与 changelog 由 [release-please](https://github.com/googleapis/release-please) 自动维护（配置见 `.release-please-config.json`，workflow 见 `.github/workflows/release-please.yml`）。**开发者无需手动 bump 版本号**，只需编写合规的 conventional commits 即可。
 

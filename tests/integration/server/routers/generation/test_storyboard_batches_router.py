@@ -1,9 +1,10 @@
-"""一集分镜图 / 分镜视频批量的 HTTP 面：预览与提交、跳过项、整批拒绝与错误映射。
+"""单项、批量和导出补片的估算、提交与跨宿主回执。
 
 使用真实项目、产物清单、队列与供应商配置；分镜图费用按测试数据库中的各通道单价计算。
 """
 
 import json
+import unicodedata
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -24,7 +25,7 @@ from tests.auth_deps import AUTH_DEPENDENCIES, override_auth
 from tests.fakes import bind_session_factory
 
 PROJECT = "demo"
-BASE = f"/api/v1/projects/{PROJECT}/episodes"
+BASE = f"/api/v1/projects/{PROJECT}/generation"
 
 
 @pytest.fixture
@@ -96,7 +97,7 @@ def _segment(segment_id: str, **overrides: object) -> dict:
         "segment_id": segment_id,
         "novel_text": "黄昏时分，风吹过村口。",
         "image_prompt": "村口黄昏",
-        "video_prompt": {"action": "镜头平移", "camera_motion": "Pan", "ambiance_audio": "风声"},
+        "video_prompt": "镜头平移",
         "duration_seconds": 4,
         "generated_assets": {},
     }
@@ -136,33 +137,15 @@ async def test_storyboard_preview_lists_targets_skips_and_cost_without_queueing(
         [_segment("E1S01"), _segment("E1S02"), _segment("E1S03", image_prompt=None)],
     )
 
-    response = await board_client.post(f"{BASE}/1/storyboards/batch/preview")
+    args = {"scope": "batch", "action": "storyboard", "episode_id": 1}
+    response = await board_client.post(f"{BASE}/estimate", json=args)
 
     assert response.status_code == 200
     body = response.json()
     assert body["targets"] == [{"unit_id": "E1S01"}, {"unit_id": "E1S02"}]
-    assert body["skipped"] == [{"unit_id": "E1S03", "reason": "missing_prompt"}]
+    assert body["skipped"] == [{"unit_id": "E1S03", "reason": "generation_unit_request_invalid"}]
     assert body["estimated_cost"] == {"CNY": pytest.approx(0.2 + 0.2 * 2)}
     assert body["unpriced_count"] == 0
-    tasks = await board_queue.get_active_tasks_for_resources(
-        project_name=PROJECT, task_type="storyboard", resource_ids=["E1S01", "E1S02"], user_id=DEFAULT_USER_ID
-    )
-    assert tasks == []
-
-
-async def test_storyboard_submit_queues_the_targets_as_one_batch(
-    board_client: httpx2.AsyncClient, board_projects: ProjectManager, board_queue: GenerationQueue
-) -> None:
-    _write_episode(board_projects, [_segment("E1S01"), _segment("E1S02", image_prompt=None)])
-
-    response = await board_client.post(f"{BASE}/1/storyboards/batch")
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["batch_id"]
-    assert list(body["task_ids_by_unit"]) == ["E1S01"]
-    assert body["skipped"] == [{"unit_id": "E1S02", "reason": "missing_prompt"}]
-    assert body["enqueue_failures"] == []
     tasks = await board_queue.get_active_tasks_for_resources(
         project_name=PROJECT,
         task_type="storyboard",
@@ -170,54 +153,160 @@ async def test_storyboard_submit_queues_the_targets_as_one_batch(
         script_file="episode_1.json",
         user_id=DEFAULT_USER_ID,
     )
-    assert [task["resource_id"] for task in tasks] == ["E1S01"]
-
-
-async def test_video_batch_without_a_video_model_is_refused_whole_with_reasons(
-    board_client: httpx2.AsyncClient, board_projects: ProjectManager, board_queue: GenerationQueue
-) -> None:
-    _write_episode(board_projects, [_with_storyboard(board_projects, "E1S01"), _segment("E1S02")])
-    _claim_storyboard(board_projects, "E1S01")
-
-    preview = await board_client.post(f"{BASE}/1/videos/batch/preview")
-    submitted = await board_client.post(f"{BASE}/1/videos/batch")
-
-    assert preview.status_code == 200
-    body = preview.json()
-    assert body["targets"] == [{"unit_id": "E1S01"}]
-    assert body["skipped"] == [{"unit_id": "E1S02", "reason": "missing_storyboard"}]
-    assert body["admission"]["decision"] == "blocked"
-    assert body["estimated_cost"] is None
-    assert body["unpriced_count"] == 1
-    (unit,) = body["admission"]["units"]
-    assert unit["unit_id"] == "E1S01"
-    assert unit["problems"]
-    assert all(problem["message"] for problem in unit["problems"])
-
-    assert submitted.status_code == 200
-    refused = submitted.json()
-    assert refused["admission"]["decision"] == "blocked"
-    assert refused["batch_id"] is None
-    assert refused["task_ids_by_unit"] == {}
-    tasks = await board_queue.get_active_tasks_for_resources(
-        project_name=PROJECT,
-        task_type="video",
-        resource_ids=["E1S01"],
-        script_file="episode_1.json",
-        user_id=DEFAULT_USER_ID,
-    )
     assert tasks == []
 
+    submitted = await board_client.post(f"{BASE}/submit", json=args)
+    batch = submitted.json()["generation_batch"]
+    assert [(m["unit_id"], m["receipt"]) for m in batch["members"]] == [
+        ("E1S01", "submitted"),
+        ("E1S02", "submitted"),
+        ("E1S03", "blocked"),
+    ]
+    assert all(m["task"]["batch_id"] == batch["batch_id"] for m in batch["members"][:2])
 
-@pytest.mark.parametrize("kind", ["storyboards", "videos"])
-async def test_batch_maps_unknown_episode_and_reference_project(
-    board_client: httpx2.AsyncClient, board_projects: ProjectManager, kind: str
-) -> None:
+
+async def test_video_without_model_is_not_quoted_as_executable(board_client, board_projects):
+    _write_episode(board_projects, [_with_storyboard(board_projects, "E1S01"), _segment("E1S02")])
+    _claim_storyboard(board_projects, "E1S01")
+    body = (
+        await board_client.post(
+            f"{BASE}/estimate",
+            json={
+                "scope": "batch",
+                "action": "video",
+                "episode_id": 1,
+            },
+        )
+    ).json()
+    assert body["targets"] == []
+    assert {item["unit_id"] for item in body["skipped"] if item["reason"]} == {"E1S01", "E1S02"}
+    assert body["unpriced_count"] == 0
+
+
+async def test_submission_distinguishes_repeated_and_changed_input(board_client, board_projects, board_queue):
     _write_episode(board_projects, [_segment("E1S01")])
+    request = {"scope": "single", "action": "storyboard", "episode_id": 1, "unit_ids": ["E1S01"]}
 
-    missing = await board_client.post(f"{BASE}/9/{kind}/batch/preview")
-    board_projects.update_project(PROJECT, lambda project: project.update({"generation_mode": "reference_video"}))
-    reference = await board_client.post(f"{BASE}/1/{kind}/batch/preview")
+    async def submit():
+        response = await board_client.post(f"{BASE}/submit", json=request)
+        assert response.status_code == 200
+        return response.json()["generation_batch"]["members"][0]
 
-    assert missing.status_code == 404
-    assert reference.status_code == 409
+    first = await submit()
+    assert first["receipt"] == "submitted"
+    from lib.config.resolver import ConfigResolver
+    from server.agent_toolset.declaration import invoke_declaration
+    from server.agent_toolset.media_generation import SUBMIT_GENERATION
+    from server.services.runtime import CallerContext, ProjectScope, Services
+
+    outcome = await invoke_declaration(
+        SUBMIT_GENERATION,
+        request,
+        ProjectScope(PROJECT, board_projects.data_root),
+        CallerContext(DEFAULT_USER_ID, "mcp"),
+        Services(board_projects, ConfigResolver(board_queue.session_factory), board_queue, board_queue.session_factory),
+    )
+    assert outcome.problem is None
+    repeated = outcome.value.members[0].model_dump()
+    assert repeated["receipt"] == "existing"
+    assert repeated["task_id"] == first["task_id"]
+    from lib.generation.generation_queue import ActiveTaskRequestConflict
+
+    with pytest.raises(ActiveTaskRequestConflict) as editing:
+        await board_queue.enqueue_task(
+            project_name=PROJECT,
+            task_type="image_edit",
+            media_type="image",
+            script_file="scripts/episode_1.json",
+            resource_id="E1S01",
+            payload={"resource_type": "storyboard", "prompt": "雨天"},
+        )
+    assert editing.value.existing_task_id == first["task_id"]
+    board_projects.update_project(PROJECT, lambda p: p.update(style_description="watercolor"))
+    conflict = await submit()
+    assert conflict["receipt"] == "conflict"
+    assert conflict["problem"]["params"]["task_id"] == first["task_id"]
+    await board_queue.claim_next_task("image")
+    await board_queue.mark_task_failed(first["task_id"], "failed")
+    assert (await submit())["task_id"] != first["task_id"]
+
+
+async def test_export_counts_repeated_clips_once_and_accepts_unknown_price(
+    board_client, board_projects, set_admission_video_request_facts
+):
+    from lib.edit_timeline import EditTimelineService, RevisionAuthor
+    from lib.edit_timeline.operations import InsertClip
+    from tests.factories import make_video_request_facts
+
+    set_admission_video_request_facts(
+        make_video_request_facts(provider_id="fake", model_id="fake-video", audio_switch_controllable=True)
+    )
+    _write_episode(board_projects, [_with_storyboard(board_projects, "E1S01")])
+    _claim_storyboard(board_projects, "E1S01")
+    timelines = EditTimelineService(board_projects)
+    author = RevisionAuthor(kind="creator", user_id=DEFAULT_USER_ID)
+    view = await timelines.create_from_script(PROJECT, episode=1, name="重复镜头", author=author)
+    await timelines.edit(
+        PROJECT,
+        view.timeline.id,
+        base_revision=1,
+        summary="重复",
+        author=author,
+        operations=[InsertClip(op="insert", unit_id="E1S01", after="c1")],
+    )
+    args = {"scope": "export", "action": "video", "timeline_id": view.timeline.id}
+    estimate = (await board_client.post(f"{BASE}/estimate", json=args)).json()
+    assert len(estimate["gaps"]) == 2
+    assert estimate["targets"] == [{"unit_id": "E1S01"}], estimate
+    assert estimate["unpriced_count"] == 1
+    assert estimate["estimated_cost"] is None
+    batch = (await board_client.post(f"{BASE}/submit", json=args)).json()["generation_batch"]
+    assert [(m["unit_id"], m["receipt"]) for m in batch["members"]] == [("E1S01", "submitted")]
+
+
+async def test_asset_targets_are_unique_and_submit_rechecks_current_input(board_client, board_projects):
+    board_projects.add_character(PROJECT, "Alice", "红衣")
+    args = {"scope": "batch", "action": "asset", "unit_ids": ["character/Alice"] * 2}
+    quote = (await board_client.post(f"{BASE}/estimate", json=args)).json()
+    assert quote["targets"] == [{"unit_id": "character/Alice"}]
+    assert quote["estimated_cost"] == {"CNY": pytest.approx(0.2)}
+    board_projects.update_project(PROJECT, lambda p: p["characters"]["Alice"].update(description=""))
+    batch = (await board_client.post(f"{BASE}/submit", json=args)).json()["generation_batch"]
+    (member,) = batch["members"]
+    assert member["receipt"] == "blocked"
+    assert member["problem"]["code"] == "asset_description_required"
+    assert member["task"] is None
+
+
+async def test_asset_type_estimate_stays_within_that_category(board_client, board_projects):
+    board_projects.add_character(PROJECT, "Alice", "红衣")
+    board_projects.add_prop(PROJECT, "Lamp", "铜灯")
+    typed = (
+        await board_client.post(
+            f"{BASE}/estimate", json={"scope": "batch", "action": "asset", "asset_type": "character"}
+        )
+    ).json()
+    whole = (await board_client.post(f"{BASE}/estimate", json={"scope": "batch", "action": "asset"})).json()
+    assert typed["targets"] == [{"unit_id": "character/Alice"}]
+    assert typed["estimated_cost"] == {"CNY": pytest.approx(0.2)}
+    assert {row["unit_id"] for row in whole["targets"]} == {"character/Alice", "prop/Lamp"}
+
+
+async def test_named_asset_estimate_resolves_unicode_equivalent_names_once(board_client, board_projects):
+    # 存量 key 是 NFD；审批卡按工具点名的 NFC 拼写报价，须对到同一个落盘对象，且等价拼写只算一次。
+    stored = unicodedata.normalize("NFD", "Héro")
+    board_projects.update_project(
+        PROJECT,
+        lambda p: p.update(
+            {"characters": {stored: {"description": "旅人", "derivatives": {"雨夜": {"description": "淋雨"}}}}}
+        ),
+    )
+    typed = unicodedata.normalize("NFC", "Héro")
+    ids = [f"character/{typed}", f"character/{stored}", f"character/{typed}/雨夜", "character/Nobody"]
+    quote = (
+        await board_client.post(f"{BASE}/estimate", json={"scope": "batch", "action": "asset", "unit_ids": ids})
+    ).json()
+    # 衍生与本体同批，依赖批内本体照常报价；不存在的名字仍逐项报出，不会放宽成整批。
+    assert quote["targets"] == [{"unit_id": f"character/{stored}"}, {"unit_id": f"character/{stored}/雨夜"}]
+    assert quote["estimated_cost"] == {"CNY": pytest.approx(0.6)}
+    assert quote["skipped"] == [{"unit_id": "character/Nobody", "reason": "generation_unit_not_found"}]

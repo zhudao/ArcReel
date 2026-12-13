@@ -40,11 +40,6 @@ vi.mock("./overview/OverviewCanvas", () => ({
   OverviewCanvas: () => <div data-testid="overview-canvas">Overview</div>,
 }));
 
-vi.mock("./episodes/EpisodesView", () => ({
-  EpisodesView: ({ projectName }: { projectName: string }) => (
-    <div data-testid="episodes-view">{projectName}</div>
-  ),
-}));
 
 vi.mock("./timeline/TimelineCanvas", () => ({
   TimelineCanvas: ({
@@ -137,13 +132,6 @@ vi.mock("./timeline/TimelineCanvas", () => ({
   ),
 }));
 
-vi.mock("./EpisodeSourceReview", () => ({
-  EpisodeSourceReview: ({ projectName, episode }: { projectName: string; episode: number }) => (
-    <div data-testid="episode-source-review">
-      {projectName}::{episode}
-    </div>
-  ),
-}));
 
 vi.mock("./reference/ReferenceVideoCanvas", () => ({
   ReferenceVideoCanvas: ({
@@ -357,7 +345,7 @@ function renderAt(path: string) {
   if (file && state.currentScripts[file] && state.activeEpisodeScript.status === "idle") {
     useProjectsStore.setState({
       activeEpisodeScript: { ...state.activeEpisodeScript, projectName: state.currentProjectName,
-        episode, scriptFile: file, status: "ready" },
+        episode, scriptFile: file, status: "ready", revision: 7 },
     });
   }
   const { hook } = memoryLocation({ path });
@@ -526,10 +514,6 @@ describe("StudioCanvasRouter", () => {
     expect(screen.getByTestId("prop-gallery")).toHaveAttribute("data-names", "Sword");
     viewProps.unmount();
 
-    const viewEpisodeList = renderAt("/episodes");
-    expect(screen.getByTestId("episodes-view")).toHaveTextContent("demo");
-    viewEpisodeList.unmount();
-
     const viewEpisodes = renderAt("/episodes/1");
     expect(screen.getByTestId("timeline-canvas")).toBeInTheDocument();
     expect(screen.getByTestId("timeline-has-script")).toHaveTextContent("yes");
@@ -548,7 +532,6 @@ describe("StudioCanvasRouter", () => {
 
     renderAt("/episodes");
 
-    expect(screen.queryByTestId("episodes-view")).not.toBeInTheDocument();
     expect(screen.getByTestId("overview-canvas")).toBeInTheDocument();
   });
 
@@ -639,21 +622,6 @@ describe("StudioCanvasRouter", () => {
     expect(capabilitiesSpy).not.toHaveBeenCalledWith(DEMO_PROJECT_NAME, expect.anything());
   });
 
-  it("sends an episode with no script_plan and no script to the source review", () => {
-    useProjectsStore.setState({
-      currentProjectName: "demo",
-      currentProjectData: makeProjectData({
-        episodes: [{ episode: 1, title: "EP1", script_file: "", script_status: "none" }],
-      }),
-      currentScripts: {},
-    });
-
-    renderAt("/episodes/1");
-
-    expect(screen.getByTestId("episode-source-review")).toHaveTextContent("demo::1");
-    expect(screen.queryByTestId("timeline-canvas")).not.toBeInTheDocument();
-  });
-
   it("falls back to TimelineCanvas when a draft exists but the script hasn't been generated", () => {
     useProjectsStore.setState({
       currentProjectName: "demo",
@@ -669,7 +637,6 @@ describe("StudioCanvasRouter", () => {
 
     expect(screen.getByTestId("timeline-canvas")).toBeInTheDocument();
     expect(screen.getByTestId("timeline-has-script")).toHaveTextContent("no");
-    expect(screen.queryByTestId("episode-source-review")).not.toBeInTheDocument();
   });
 
   it("opens the shot editor for an episode whose script is generated", () => {
@@ -687,7 +654,6 @@ describe("StudioCanvasRouter", () => {
 
     expect(screen.getByTestId("timeline-canvas")).toBeInTheDocument();
     expect(screen.getByTestId("timeline-has-script")).toHaveTextContent("yes");
-    expect(screen.queryByTestId("episode-source-review")).not.toBeInTheDocument();
   });
 
   it("switches an episode with a script between the storyboard and edit views", async () => {
@@ -832,7 +798,7 @@ describe("StudioCanvasRouter", () => {
     const dialog = await screen.findByRole("alertdialog", { name: "删除「EP1」" });
     await user.click(within(dialog).getByRole("button", { name: "移入项目回收站" }));
 
-    await waitFor(() => expect(history.at(-1)).toBe("/episodes"));
+    await waitFor(() => expect(history.at(-1)).toBe("/"));
     expect(remove).toHaveBeenLastCalledWith("demo", 1, "rev-1");
   });
 
@@ -1076,6 +1042,7 @@ describe("StudioCanvasRouter", () => {
     fireEvent.click(screen.getByText("update-prompt"));
     await waitFor(() => {
       expect(API.updateSegment).toHaveBeenCalledWith("demo", "SEG-1", {
+        base_revision: 7,
         script_file: "episode_1.json",
         image_prompt: "new prompt",
       });
@@ -1215,7 +1182,7 @@ describe("StudioCanvasRouter", () => {
 
     fireEvent.click(screen.getByText("update-prompt"));
     await waitFor(() => {
-      expect(updateShotSpy).toHaveBeenCalledWith("demo", "SEG-1", "episode_1.json", {
+      expect(updateShotSpy).toHaveBeenCalledWith("demo", 7, "SEG-1", "episode_1.json", {
         image_prompt: "new prompt",
       });
     });
@@ -1240,15 +1207,19 @@ describe("StudioCanvasRouter", () => {
     });
 
     vi.spyOn(API, "getWorkspace").mockResolvedValue(
-      makeWorkspaceResponse(makeProjectData({ content_mode: "ad" })),
+      makeWorkspaceResponse(makeProjectData({
+        content_mode: "ad",
+        episodes: [{ episode: 1, title: "EP1", script_file: "scripts/episode_1.json", script_status: "generated" }],
+      })),
     );
+    vi.spyOn(API, "getScript").mockResolvedValue({ script, revision: 8 });
     const moveSpy = vi.spyOn(API, "moveScriptItem").mockResolvedValue({ success: true });
 
     renderAt("/episodes/1");
 
     fireEvent.click(screen.getByText("move-shot-later"));
     await waitFor(() => {
-      expect(moveSpy).toHaveBeenCalledWith("demo", "episode_1.json", "SEG-1", "SEG-2");
+      expect(moveSpy).toHaveBeenCalledWith("demo", 7, "episode_1.json", "SEG-1", "SEG-2");
     });
     await waitFor(() => {
       expect(screen.getByText("move-shot-later")).toHaveAttribute("data-move-result", "true");

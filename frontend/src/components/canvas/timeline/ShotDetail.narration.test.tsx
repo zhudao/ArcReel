@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ShotDetail } from "./ShotDetail";
 import { API } from "@/api";
 import type { NarrationSegment } from "@/types";
+import { createDeferred } from "@/test/deferred";
 import { makeNarrationSegment } from "@/test/factories";
 
 function detailElement(segment: NarrationSegment, props: Partial<Parameters<typeof ShotDetail>[0]> = {}) {
@@ -24,18 +25,53 @@ function detailElement(segment: NarrationSegment, props: Partial<Parameters<type
   );
 }
 
+describe("ShotDetail 最终提示词预览", () => {
+  it.each([
+    ["分镜图", "渲染后的画面"],
+    ["视频", "渲染后的动作"],
+  ])("等修改保存成功后才请求并展示%s提示词", async (side, expected) => {
+    const saved = createDeferred<boolean>();
+    const request = vi.spyOn(API, "previewScriptItemPrompts").mockResolvedValue({
+      item_id: "E1S01", content_mode: "narration",
+      storyboard_image: { text: "渲染后的画面", unavailable: null, warnings: [] },
+      video: { text: "渲染后的动作", unavailable: null, warnings: [] },
+    });
+    render(detailElement(makeNarrationSegment(), { onUpdatePrompt: () => saved.promise }));
+    fireEvent.change(screen.getByDisplayValue("雨夜街道"), { target: { value: "改过的画面" } });
+    fireEvent.click(screen.getByTitle(`${side}最终提示词`));
+    expect(request).not.toHaveBeenCalled();
+    saved.resolve(true);
+    const dialog = await screen.findByRole("dialog", { name: `${side}最终提示词` });
+    expect(await within(dialog).findByText(expected)).toBeInTheDocument();
+  });
+
+  it.each([false, new Error("写入失败")])("保存或刷新失败时不请求预览（%s）", async (result) => {
+    const request = vi.spyOn(API, "previewScriptItemPrompts");
+    render(detailElement(makeNarrationSegment(), { onUpdatePrompt: async () => {
+      if (result instanceof Error) throw result;
+      return result;
+    } }));
+    fireEvent.change(screen.getByDisplayValue("雨夜街道"), { target: { value: "改过的画面" } });
+    fireEvent.click(screen.getByTitle("分镜图最终提示词"));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(request).not.toHaveBeenCalled();
+  });
+});
+
 const legacyDialogueSegment = (dialogue: { speaker: string; line: string }[]) =>
   makeNarrationSegment({
-    video_prompt: { action: "撑伞走过", camera_motion: "Static", ambiance_audio: "雨声", dialogue },
+    video_prompt: "撑伞走过",
+    utterances: dialogue.map(({ speaker, line }) => ({ kind: "dialogue", speaker, text: line })),
   });
 
 describe("ShotDetail 旁白片段的台词", () => {
   it("shows the previous storyboard when the request includes it and hides it at a segment break", async () => {
     vi.spyOn(API, "previewScriptItemPrompts").mockResolvedValue({
       item_id: "E1S02", content_mode: "narration",
-      storyboard_image: { text: "图1为上一分镜图", unavailable: null, is_text_form: true, warnings: [],
+      storyboard_image: { text: "图1为上一分镜图", unavailable: null, warnings: [],
         previous_storyboard: "E1S01", reference_count: 1, max_reference_images: 3 },
-      video: { text: "", unavailable: null, is_text_form: true, warnings: [] },
+      video: { text: "", unavailable: null, warnings: [] },
     });
     const segment = makeNarrationSegment({ segment_id: "E1S02" });
     const props = { previousStoryboardPath: "storyboards/scene_E1S01.png" };
@@ -64,7 +100,7 @@ describe("ShotDetail 旁白片段的台词", () => {
     expect(screen.getByRole("button", { name: "清除台词" })).toBeEnabled();
   });
 
-  it("清除台词并保存后，dialogue 提交为空，其余提示词字段保留", () => {
+  it("清除台词并保存后，utterances 提交为空，其余提示词字段保留", () => {
     const onUpdatePrompt = vi.fn();
     render(detailElement(legacyDialogueSegment([{ speaker: "阿离", line: "你终于回来了。" }]), { onUpdatePrompt }));
 
@@ -74,7 +110,7 @@ describe("ShotDetail 旁白片段的台词", () => {
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
 
     expect(onUpdatePrompt).toHaveBeenCalledWith("E1S01", {
-      video_prompt: { action: "撑伞走过", camera_motion: "Static", ambiance_audio: "雨声", dialogue: [] },
+      utterances: [],
     });
   });
 
@@ -86,24 +122,6 @@ describe("ShotDetail 旁白片段的台词", () => {
 
     expect(screen.getByText("你终于回来了。")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "清除台词" })).toBeInTheDocument();
-  });
-
-  it("视频提示词切到文本形态后，台词随渲染文本保留，不提示已清除", async () => {
-    const rendered = "Action: 撑伞走过\nDialogue:\n- Speaker: 阿离\n  Line: 你终于回来了。";
-    vi.spyOn(API, "previewScriptItemPrompts").mockResolvedValue({
-      item_id: "E1S01",
-      content_mode: "narration",
-      storyboard_image: { text: "雨夜街道", unavailable: null, is_text_form: true, warnings: [] },
-      video: { text: rendered, unavailable: null, is_text_form: false, warnings: [] },
-    });
-    render(detailElement(legacyDialogueSegment([{ speaker: "阿离", line: "你终于回来了。" }]), { onUpdatePrompt: vi.fn() }));
-
-    const videoToText = screen.getAllByRole("button", { name: "转为文本编辑" }).at(-1)!;
-    fireEvent.click(videoToText);
-
-    expect(await screen.findByDisplayValue(/Line: 你终于回来了。/)).toBeInTheDocument();
-    expect(screen.queryByText("台词已清除，保存后生效")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "清除台词" })).not.toBeInTheDocument();
   });
 
   it("只读模式（缺 onUpdatePrompt）：台词可读，不提供清除", () => {

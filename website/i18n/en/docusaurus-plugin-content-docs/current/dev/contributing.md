@@ -21,6 +21,14 @@ ArcReel assumes that contributors develop with a coding Agent. `AGENTS.md` at th
 
 ## Local Development Environment {#local-development}
 
+If you use Claude Code on Windows and Git checked out `.claude/rules` as a regular file, enable Developer Mode in Windows Settings. Then use Git for Windows to clone the repository into a new directory on a local NTFS volume with symbolic links enabled.
+
+```powershell
+git clone -c core.symlinks=true https://github.com/ArcReel/ArcReel.git ArcReel-links
+cd ArcReel-links
+Test-Path .claude/rules/testing.md  # Should return True
+```
+
 ```bash
 # Prerequisites: Python 3.14+, Node.js 26.14.0+, uv, pnpm (ffmpeg ships with the Python dependency imageio-ffmpeg)
 # The documentation site website/ pins its Node version in website/.node-version
@@ -164,6 +172,14 @@ chore: 构建/工具变更
 The title format is `type(scope): 摘要`; scope is optional. With squash merging, the PR title becomes the changelog entry: describe the benefit users can perceive, use product terminology rather than implementation terminology (status_code, internal class names, and so on) for scope words, and qualify the scope accurately. For type values and changelog categories, see "Release Process" below and `.release-please-config.json`.
 
 ## Release Process {#release-process}
+
+`main` is the development branch for 1.0. Submit urgent 0.x fixes to `release/0.40`, which was created from `v0.40.0`, and publish subsequent 0.x patch releases from that branch. Before publishing a 0.x patch release, backport the public skill sync workflow update to the maintenance branch so the release tag includes the workflow.
+
+When a GitHub Release is published, the public skill mirror syncs the skills from the release tag. To run the sync manually, replace `<tag>` with a published tag in the following command.
+
+```bash
+gh workflow run sync-public-skills.yml --ref <tag>
+```
 
 Version numbers and the changelog are maintained automatically by [release-please](https://github.com/googleapis/release-please) (configuration in `.release-please-config.json`, workflow in `.github/workflows/release-please.yml`). **Developers do not need to bump version numbers manually**—only write compliant conventional commits.
 
