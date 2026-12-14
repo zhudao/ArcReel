@@ -17,6 +17,8 @@ import type {
   EpisodeItemRef,
   GenerationEstimate,
   GenerationEstimateRequest,
+  GenerationSubmission,
+  BatchProgress,
 } from "@/types";
 import type {
   GridCapability,
@@ -33,9 +35,13 @@ import type {
   TaskListFilters,
   VideoCapabilitiesQuery,
 } from "./types";
+import i18n from "@/i18n";
 import {
+  API_BASE,
   apiTransport,
   postFileUpload,
+  throwIfNotOk,
+  withAuth,
 } from "./transport";
 
 interface ReferenceUnitsWrite {
@@ -442,6 +448,12 @@ export const generationApi = {
     return apiTransport.request(`/tasks/active${query}`, { signal: options.signal });
   },
 
+  batchesForTasks(project: string, ids: string[], signal: AbortSignal): Promise<BatchProgress[]> {
+    return apiTransport.request(`/projects/${encodeURIComponent(project)}/generation/batches`, {
+      method: "POST", signal, body: JSON.stringify({ task_ids: ids }),
+    });
+  },
+
   lookupTasks(taskIds: string[], projectName: string | null, signal: AbortSignal): Promise<{ items: TaskItem[]; missing_ids: string[] }> {
     return apiTransport.request("/tasks/lookup", {
       method: "POST", signal, body: JSON.stringify({ task_ids: taskIds, project_name: projectName }),
@@ -557,6 +569,14 @@ export const generationApi = {
     });
   },
 
+  /** @enqueue */
+  async submitGeneration(projectName: string, request: GenerationEstimateRequest): Promise<GenerationSubmission> {
+    return apiTransport.request(`/projects/${encodeURIComponent(projectName)}/generation/submit`, {
+      method: "POST",
+      body: JSON.stringify(request),
+    });
+  },
+
   async getCostEstimate(
     projectName: string,
     options: { signal?: AbortSignal } = {}
@@ -597,9 +617,10 @@ export const generationApi = {
 
   async listGrids(
     projectName: string,
-    options: { signal?: AbortSignal } = {}
+    options: { signal?: AbortSignal; reviewEpisode?: number } = {}
   ): Promise<GridGeneration[]> {
-    return apiTransport.request(`/projects/${encodeURIComponent(projectName)}/grids`, {
+    const query = options.reviewEpisode === undefined ? "" : `?review_episode=${options.reviewEpisode}`;
+    return apiTransport.request(`/projects/${encodeURIComponent(projectName)}/grids${query}`, {
       signal: options.signal,
     });
   },
@@ -640,9 +661,21 @@ export const generationApi = {
     );
   },
 
+  async getGridPreview(projectName: string, gridId: string, options: { signal?: AbortSignal } = {}) {
+    const url = `/projects/${encodeURIComponent(projectName)}/grids/${encodeURIComponent(gridId)}/preview`;
+    const response = await fetch(`${API_BASE}${url}`, withAuth(url, { signal: options.signal, cache: "no-store" }));
+    const failure = i18n.t("errors:file_view_load_failed");
+    await throwIfNotOk(response, failure);
+    const digest = response.headers.get("X-ArcReel-SHA256");
+    if (!digest) throw new Error(failure);
+    return { blob: await response.blob(), digest };
+  },
+
+  /** 带上预览摘要时，联合图被替换会返回 409，不写任何镜头。 */
   async splitGrid(
     projectName: string,
-    gridId: string
+    gridId: string,
+    options?: { expectedSha256: string },
   ): Promise<{
     success: boolean;
     split_at: string | null;
@@ -652,7 +685,9 @@ export const generationApi = {
   }> {
     return apiTransport.request(
       `/projects/${encodeURIComponent(projectName)}/grids/${encodeURIComponent(gridId)}/split`,
-      { method: "POST" }
+      options
+        ? { method: "POST", body: JSON.stringify({ expected_sha256: options.expectedSha256 }) }
+        : { method: "POST" }
     );
   },
 

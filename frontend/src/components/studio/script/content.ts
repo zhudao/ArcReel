@@ -15,6 +15,8 @@ export type Shot = Record<string, unknown> & {
   source_text?: string;
   image_prompt?: string | null;
   video_prompt?: string | null;
+  image_model?: string | null;
+  video_model?: string | null;
 };
 
 export const shapes = {
@@ -44,6 +46,13 @@ export function kindOf(project: ProjectData, script?: EpisodeScript): Kind {
 
 export function rows(script: EpisodeScript | undefined, kind: Kind): Shot[] {
   return (script as Partial<Record<Kind, Shot[]>> | undefined)?.[kind] ?? [];
+}
+
+/** 相对原稿实际改动的字段；改了又改回不算改动，缺省与 null 视为相同。 */
+export function changedFields(original: Shot, part: Shot): Shot {
+  return Object.fromEntries(
+    Object.entries(part).filter(([key, value]) => JSON.stringify(value ?? null) !== JSON.stringify(original[key] ?? null)),
+  );
 }
 
 export function identity(shot: Shot, kind: Kind) {

@@ -31,22 +31,22 @@ const MANY_AGENT_CONNECTIONS: ApiOverrides = {
 };
 
 async function sectionReady(page: Page) {
-  await page.getByRole("heading", { name: "智能体接入" }).waitFor();
+  await page.getByRole("heading", { name: "订阅与本地" }).waitFor();
 }
 
 defineRegionScenarios("全局设置 · ArcReel Agent", [
   {
-    name: "没有智能体接入时，本分区就地提示内嵌 Agent 未配置",
+    name: "没有 Agent 时，本分区就地提示内嵌 Agent 未配置",
     a11y: true,
     path: PATH,
     ready: async (page) => {
       await sectionReady(page);
       await page.getByText("ArcReel Agent 尚未配置").waitFor();
-      await page.getByText(/还没有智能体接入/).waitFor();
+      await page.getByText(/新建 Agent，或在供应商中启用文本模型/).waitFor();
     },
   },
   {
-    name: "智能体接入多且名称长时展开高级运行参数，修改后外壳底行的保存按钮可见可用",
+    name: "Agent 多且名称长时展开高级运行参数，修改后外壳底行的保存按钮可见可用",
     path: PATH,
     api: MANY_AGENT_CONNECTIONS,
     ready: async (page) => {
@@ -60,13 +60,12 @@ defineRegionScenarios("全局设置 · ArcReel Agent", [
       await field.fill("8");
       const main = page.getByRole("main");
       await main.evaluate((el) => el.scrollTo({ top: el.scrollHeight }));
-      await expect(main.getByRole("link", { name: "提示词模板" })).toBeInViewport();
       await expect(page.getByRole("button", { name: "保存", exact: true })).toBeInViewport({ ratio: 1 });
       await expect(page.getByRole("button", { name: "保存", exact: true })).toBeEnabled();
     },
   },
   {
-    name: "添加智能体接入对话框切换到本地 ACP 后，内容可滚动到底，底部按钮始终可见",
+    name: "新建 Agent 选择本地 ACP 后，内容可滚动到底，底部按钮始终可见",
     viewports: "both",
     a11y: true,
     path: PATH,
@@ -78,9 +77,11 @@ defineRegionScenarios("全局设置 · ArcReel Agent", [
     },
     ready: sectionReady,
     act: async (page) => {
-      await page.getByRole("button", { name: "添加接入" }).click();
-      const dialog = page.getByRole("dialog", { name: "添加接入" });
-      await dialog.getByTestId("auth-mode-local-acp").click();
+      await page.getByRole("button", { name: "新建 Agent" }).click();
+      await page.getByRole("combobox", { name: "Agent 引擎" }).click();
+      await page.getByRole("option", { name: "Antigravity / ACP" }).click();
+      await page.getByRole("button", { name: "本地 ACP 命令" }).click();
+      const dialog = page.getByRole("dialog", { name: "新建 Agent" });
       await expect(dialog.getByTestId("acp-command-input")).toBeVisible();
       const last = dialog.getByLabel("默认模型");
       await last.scrollIntoViewIfNeeded();
@@ -90,7 +91,7 @@ defineRegionScenarios("全局设置 · ArcReel Agent", [
     },
   },
   {
-    name: "删除智能体接入前弹出确认，说明删除的对象",
+    name: "删除 Agent 前弹出确认，说明删除的对象",
     path: PATH,
     api: MANY_AGENT_CONNECTIONS,
     ready: async (page) => {
@@ -98,8 +99,9 @@ defineRegionScenarios("全局设置 · ArcReel Agent", [
       await page.getByRole("listitem", { name: /直连 2 ·/ }).waitFor();
     },
     act: async (page) => {
-      await page.getByRole("listitem", { name: /直连 2 ·/ }).getByRole("button", { name: "删除" }).click();
-      const dialog = page.getByRole("alertdialog", { name: "删除智能体接入" });
+      await page.getByRole("listitem", { name: /直连 2 ·/ }).getByRole("button").click();
+      await page.getByRole("button", { name: "删除", exact: true }).click();
+      const dialog = page.getByRole("alertdialog", { name: "删除 Agent" });
       await expect(dialog).toContainText("智能体直连 2");
       await expect(dialog.getByRole("button", { name: "删除接入" })).toBeVisible();
       await expect(dialog.getByRole("button", { name: "取消" })).toBeFocused();

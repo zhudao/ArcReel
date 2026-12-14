@@ -96,13 +96,13 @@ deploy/projects/               data root
 └── runtime/                   migration markers, generation admission locks, image thumbnail cache, and other runtime state
 ```
 
-Only directories under `projects/` whose names contain letters, digits, or hyphens and that contain a `project.json` file count as projects. No other entry in the data root appears in the project list. The diagnostic logs downloaded from Settings → About list the actual locations of the data root and each kind of data above.
+Only directories under `projects/` whose names contain letters, digits, or hyphens and that contain a `project.json` file count as projects. No other entry in the data root appears in the project list. The diagnostic bundle downloaded from Settings → General lists the actual locations of the data root and each kind of data above.
 
 > Back up the entire data root, not just the database. The database stores tasks, configuration, and index information, while the project directories store source media and generated files. They must remain consistent.
 
 The project trash is stored in `projects/<project-name>/.arcreel/trash/`. A full data-root backup keeps its deletion records; a project ZIP export does not include it. Deletion records are kept for 30 days from deletion and are cleared at application startup and periodically while it runs. Restoring a backup does not reset a record's retention period.
 
-A deleted project moves as a whole, together with its project trash, to `deleted_projects/<project-name>#deleted-<deletion-time>/`. It is also kept for 30 days and cleared the same way. You can restore or permanently delete it from Deleted projects on the project list page. If the original name is already taken, the project is restored under a new name with a suffix.
+A deleted project moves as a whole, together with its project trash, to `deleted_projects/<project-name>#deleted-<deletion-time>/`. It is also kept for 30 days and cleared the same way. You can restore or permanently delete it from Deleted projects in Settings → General. If the original name is already taken, the project is restored under a new name with a suffix.
 
 ## 2. Production Deployment: PostgreSQL {#postgresql-deployment}
 
@@ -171,7 +171,7 @@ curl http://localhost:1241/health
 
 ### 2.3 Database Migrations {#database-migrations}
 
-ArcReel runs Alembic at startup to upgrade the database schema. You can also run `alembic upgrade head` before starting the app. The migration records the previous database version first so ArcReel can [preserve the models in use](#project-schema-migrations). If the write fails, repair database access and retry. If it fails on SQLite just after creating the global settings table for the first time, a retry can proceed with the previous version treated as unknown. Check and reselect models in Global Settings → Default Models. Run the migration against the live database. The offline `alembic upgrade --sql` mode is unsupported.
+ArcReel runs Alembic at startup to upgrade the database schema. You can also run `alembic upgrade head` before starting the app. The migration records the previous database version first so ArcReel can [preserve the models in use](#project-schema-migrations). If the write fails, repair database access and retry. If it fails on SQLite just after creating the global settings table for the first time, a retry can proceed with the previous version treated as unknown. Check and reselect models in Global Settings → Providers → Default models. Run the migration against the live database. The offline `alembic upgrade --sql` mode is unsupported.
 
 [Back up the database and data root](#backup-and-restore) before upgrading.
 
@@ -356,7 +356,7 @@ After confirming that the Vertex credentials work in Settings, delete `deploy/lo
 
 ### 5.5 Project Schema Migrations {#project-schema-migrations}
 
-ArcReel 1.0.0 uses project schema **`v23`**. Startup, ZIP import, and restoration of deleted projects upgrade `v0.40.0` projects directly from `v22` to `v23`. The upgrade converts structured prompts to plain text, moves ad briefs into episode sources, and discards unconfirmed script plan drafts. Read [Project Content and Upgrade Report](../guide/upgrade-1.0.md#project-upgrade) first.
+ArcReel 1.0.0 uses project schema **`v23`**. Startup, ZIP import, and restoration of deleted projects upgrade `v0.40.0` projects directly from `v22` to `v23`. The upgrade converts structured prompts to plain text, moves ad briefs into episode sources, removes the project-wide grid setting, and discards unconfirmed script plan drafts. Existing composites and storyboard images are preserved. All timeline revisions are stored separately under `revisions/timeline/` in the project. The upgrade reads video and narration snapshots and records track durations. The report lists the revision count for each timeline and any clips whose original durations could not be verified. Read [Project Content and Upgrade Report](../guide/upgrade-1.0.md#project-upgrade) first.
 
 - **Incompatible project directories and offline ZIP archives (below `v22`, newer than the current schema version, or invalid `schema_version`)**: startup scanning (including encoding normalization, Agent profile sync, and backup cleanup), regular project writes, and archive import reject them **before mutating any file on disk**, leaving original directories, backup files, and ZIP archives untouched. For live deployments below `v22`, upgrade through `v0.40.0` first; for offline legacy ZIP archives, convert and re-export them in an isolated `v0.40.0` instance. See the [1.0.0 Upgrade and Migration Guide](../guide/upgrade-1.0.md#compatibility-baseline).
 - **Per-project version history and archive exchange**: each project stores its version history in a per-project SQLite database at `versions/history.sqlite3` (WAL mode), independent of the instance-level SQLite or PostgreSQL database. Project ZIP archives continue to exchange version records as logical `versions/versions.json` payloads: exports generate JSON from a consistent snapshot of the project version database without packaging live `history.sqlite3`, `-wal`, or `-shm` files, and imports validate and rebuild `versions/history.sqlite3` in a staging directory.
@@ -364,7 +364,7 @@ ArcReel 1.0.0 uses project schema **`v23`**. Startup, ZIP import, and restoratio
 
 **Review migration results**
 
-- The project message about items adjusted during the upgrade opens a read-only migration report. “Adjusted” lists structural changes and kept copies. “Could not import” lists files preserved in place but left unregistered. Archive imports with these adjustments prompt for confirmation before completing; cancel to discard that import.
+- Open **Upgrade report** in the project’s top bar to review changes and saved copies. Administrators can still read `.migration_report.json` in the project folder after acknowledgement. ZIP import shows a preview and skips the notice once confirmed. See [Review the report and retrieve originals](../guide/upgrade-1.0.md#review-report).
 - If the report flags an unverified split position, [check the remaining text and restore splitting](../guide/upgrade-1.0.md#recover-split). If the file exists, save its remainder as episodes before splitting later files. If it was missing at upgrade, first verify the registered path and position and follow the guide to restore the file under the same name.
 - After upgrading from an older release, check the global and project default models. ArcReel preserves the previously used models when it can reconstruct the choices; select a model in Settings if the old choice could not be recovered.
 - Project-level migration backups sit beside modified files and end in `.bak.v<starting-version>-<timestamp>`. Copies kept to resolve conflicts end in `.kept.v<starting-version>-<number>`. ZIP imports start numbering at 1 and skip names already in use. Other upgrades start with the migration timestamp. Project-level backups cover only files touched by the migration; use your full pre-upgrade backup to restore the entire instance.

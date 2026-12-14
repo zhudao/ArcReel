@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 import portalocker
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 
 from lib.infra.json_io import atomic_write_bytes, atomic_write_json, load_json
 from lib.infra.path_safety import safe_join
@@ -44,7 +44,14 @@ class RevisionSummary(BaseModel, frozen=True):
 
 
 class RevisionInfo(RevisionSummary, frozen=True):
+    clip_count: int | None = None
     task_ids: frozenset[str] = frozenset()
+    # 旧索引只在入队失败后标记。新引用从首次写入起便可在取得事务锁后核对。
+    guarded_enqueues: frozenset[str] = Field(
+        default=frozenset(),
+        validation_alias=AliasChoices("guarded_enqueues", "failed_enqueues"),
+        exclude_if=lambda value: not value,
+    )
     generation_start: int | None = None
     writing_base: int | None = None
 
@@ -117,8 +124,10 @@ class RevisionStore:
     def append_rollback_paths(self, base: int) -> tuple[Path, ...]:
         """没有项目写日志时，外层正式写事务需要保护索引、新修订和这次可能裁剪的旧稿。"""
         entries = self.history()
+        if entries and entries[-1].number != base:
+            raise ValueError("revision index does not match current document")
         if not entries:
-            return self._index, self._path(base), self._path(base + 1)
+            return (self._index, self._path(1)) if base == 0 else (self._index, self._path(base), self._path(base + 1))
         return self._index, self._path(base + 1), *(self._path(e.number) for e in self._expired(entries, reserve=1))
 
     @staticmethod
@@ -170,6 +179,8 @@ class RevisionStore:
         generation_id: str | None = None,
         writing_base: int | None = None,
         restored_from: int | None = None,
+        clip_count: int | None = None,
+        created_at: str | None = None,
     ) -> RevisionInfo:
         with self._locked(create=True) as entries:
             if restored_from is not None:
@@ -191,6 +202,8 @@ class RevisionStore:
                 moved_ids=tuple(moved_ids),
                 generation_id=generation_id,
                 restored_from=restored_from,
+                clip_count=clip_count,
+                created_at=created_at or datetime.now(UTC).isoformat(),
             )
             return self._write(entries, info, content)
 
@@ -211,6 +224,19 @@ class RevisionStore:
             )
             return self._write(entries, info, load_json(self._path(source.number)))
 
+    def import_history(self, revisions: Sequence[Revision]) -> None:
+        """在迁移写日志内一次发布完整历史，不覆盖已有修订。"""
+        with self._locked(create=True) as entries:
+            if entries:
+                raise ValueError("revision history already present")
+            for revision in revisions:
+                path = self._path(revision.number)
+                if path.exists() or (entries and revision.number <= entries[-1].number):
+                    raise ValueError("unexpected revision number or existing snapshot")
+                atomic_write_json(path, revision.content)
+                entries.append(RevisionInfo(**revision.model_dump(exclude={"content", "migrated"}), migrated=True))
+            self._publish(entries)
+
     def import_revision(self, revision: Revision) -> RevisionInfo:
         """按旧修订号升序迁入，允许历史跳号。"""
         with self._locked(create=True) as entries:
@@ -219,16 +245,35 @@ class RevisionStore:
             info = RevisionInfo(**revision.model_dump(exclude={"content", "migrated"}), migrated=True)
             return self._write(entries, info, revision.content)
 
-    def pin(self, number: int, task_id: str) -> None:
+    def clear_exported_tasks(self) -> None:
+        """只用于归档临时副本。保留快照，移除属于原实例的任务引用。"""
+        with self._locked() as entries:
+            if any(item.task_ids for item in entries):
+                detached = [
+                    item.model_copy(update={"task_ids": frozenset(), "guarded_enqueues": frozenset()})
+                    for item in entries
+                ]
+                atomic_write_bytes(self._index, _history.dump_json(detached))
+
+    def pin(self, number: int, task_id: str, *, guarded_enqueue: bool = False) -> None:
         with self._locked() as entries:
             index = self._find(entries, number)
             item = entries[index]
-            entries[index] = item.model_copy(update={"task_ids": item.task_ids | {task_id}})
+            # 引用和恢复依据一次发布。事务失败后项目卷也可能已无法写入。
+            update = {"task_ids": item.task_ids | {task_id}}
+            if guarded_enqueue:
+                update["guarded_enqueues"] = item.guarded_enqueues | {task_id}
+            entries[index] = item.model_copy(update=update)
             self._publish(entries)
 
     def release(self, number: int, task_id: str) -> None:
         with self._locked() as entries:
             index = self._find(entries, number)
             item = entries[index]
-            entries[index] = item.model_copy(update={"task_ids": item.task_ids - {task_id}})
+            entries[index] = item.model_copy(
+                update={
+                    "task_ids": item.task_ids - {task_id},
+                    "guarded_enqueues": item.guarded_enqueues - {task_id},
+                }
+            )
             self._publish(entries)

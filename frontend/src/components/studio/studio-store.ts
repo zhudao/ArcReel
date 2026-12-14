@@ -1,6 +1,14 @@
 import { useCallback, useLayoutEffect, useRef } from "react";
 import { create } from "zustand";
+import {
+  safeLocalStorageGet,
+  safeLocalStorageSet,
+  safeSessionStorageGet,
+  safeSessionStorageRemove,
+  safeSessionStorageSet,
+} from "@/utils/storage";
 import type { StudioSidebarPreference } from "./layout/plan-layout";
+import { studioProjectPath } from "./studio-location";
 
 /**
  * 新工作台的壳层状态：本机布局偏好、推开式抽屉开合，以及「处理完返回原处」的返回栈。
@@ -45,13 +53,48 @@ interface StudioShellState {
   consumePendingScroll: (key: string) => { top: number; left: number } | null;
 }
 
+const LAST_WORKBENCH_KEY = "arcreel:studio:lastWorkbench:";
+
+/** 项目设置「返回工作台」的目标按项目存在本标签页，刷新设置页后仍能回到原镜、原片段。 */
+function readLastWorkbench(project: string | null): string | null {
+  if (project === null) return null;
+  const href = safeSessionStorageGet(LAST_WORKBENCH_KEY + project);
+  return href?.startsWith(`${studioProjectPath(project)}/episodes/`) ? href : null;
+}
+
 function readPreference(): StudioSidebarPreference {
-  const value = typeof localStorage === "undefined" ? null : localStorage.getItem(SIDEBAR_KEY);
+  const value = safeLocalStorageGet(SIDEBAR_KEY);
   return value === "rail" ? "rail" : "auto";
 }
 
 function readSessionsCollapsed(): boolean {
-  return typeof localStorage !== "undefined" && localStorage.getItem(SESSIONS_KEY) === "1";
+  return safeLocalStorageGet(SESSIONS_KEY) === "1";
+}
+
+const LAST_EPISODES_KEY = "arcreel_studio_last_episodes";
+const LAST_EPISODES_LIMIT = 50;
+
+function readLastEpisodes(): [string, number][] {
+  try {
+    const value: unknown = JSON.parse(safeLocalStorageGet(LAST_EPISODES_KEY) ?? "[]");
+    return Array.isArray(value)
+      ? value.filter((item): item is [string, number] => Array.isArray(item) && typeof item[0] === "string" && Number.isInteger(item[1]))
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+/** 本机记住每个项目最近停留的集；从大厅或胶囊进入项目根时优先回到这里。 */
+export function rememberEpisode(project: string, episode: number) {
+  const rest = readLastEpisodes().filter(([name]) => name !== project);
+  safeLocalStorageSet(LAST_EPISODES_KEY, JSON.stringify([[project, episode], ...rest].slice(0, LAST_EPISODES_LIMIT)));
+}
+
+/** 最近停留的集仍在项目里才采用，否则落到播出顺序首集；分集已删或换了项目时不会跳错集。 */
+export function entryEpisode(project: string, episodes: readonly { episode: number }[]): number | null {
+  const remembered = readLastEpisodes().find(([name]) => name === project)?.[1];
+  return episodes.find((entry) => entry.episode === remembered)?.episode ?? episodes[0]?.episode ?? null;
 }
 
 const scrollContainers = new Map<string, HTMLElement>();
@@ -74,23 +117,31 @@ export const useStudioStore = create<StudioShellState>((set, get) => ({
   setPendingShotHref: (pendingShotHref) => set({ pendingShotHref }),
   pendingScroll: {},
   setSidebarPreference: (preference) => {
-    localStorage.setItem(SIDEBAR_KEY, preference);
+    safeLocalStorageSet(SIDEBAR_KEY, preference);
     set({ sidebarPreference: preference });
   },
   setSessionsCollapsed: (collapsed) => {
-    localStorage.setItem(SESSIONS_KEY, collapsed ? "1" : "0");
+    safeLocalStorageSet(SESSIONS_KEY, collapsed ? "1" : "0");
     set({ sessionsCollapsed: collapsed });
   },
   setInspectorDrawerOpen: (open) => set({ inspectorDrawerOpen: open }),
   setViewState: (key, value) => set((state) => ({ viewState: { ...state.viewState, [key]: value } })),
-  setLastWorkbenchHref: (href) => set({ lastWorkbenchHref: href }),
+  setLastWorkbenchHref: (href) => {
+    const project = get().project;
+    if (project !== null) {
+      const key = LAST_WORKBENCH_KEY + project;
+      // 配额不足时仍能从设置返回当前镜头。刷新后宁可回项目入口，也不沿用旧位置。
+      if (!safeSessionStorageSet(key, href)) safeSessionStorageRemove(key);
+    }
+    set({ lastWorkbenchHref: href });
+  },
   enterProject: (project) => {
     if (get().project === project) return;
     set({
       project,
       viewState: {},
       returnStack: [],
-      lastWorkbenchHref: null,
+      lastWorkbenchHref: readLastWorkbench(project),
       pendingShotHref: null,
       pendingScroll: {},
       inspectorDrawerOpen: false,

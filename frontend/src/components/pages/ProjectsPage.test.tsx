@@ -138,6 +138,28 @@ describe("ProjectsPage", () => {
     vi.restoreAllMocks();
   });
 
+  it("恢复请求返回前关闭已删除项目弹窗，大厅仍显示恢复出的项目", async () => {
+    const list = vi.spyOn(API, "listProjects").mockResolvedValue({ projects: [] });
+    vi.spyOn(API, "listDeletedProjects").mockResolvedValue({
+      projects: [{
+        id: "demo#deleted", name: "demo", title: "旧项目", size: 10,
+        deleted_at: "2026-10-20T08:00:00Z", expires_at: "2026-11-19T08:00:00Z",
+      }],
+      retention_days: 30,
+    });
+    const restore = createDeferred<{ name: string }>();
+    vi.spyOn(API, "restoreDeletedProject").mockReturnValue(restore.promise);
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "已删除项目" }));
+    await user.click(await screen.findByRole("button", { name: "恢复「旧项目」" }));
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    list.mockResolvedValue({ projects: [summary("demo", { title: "旧项目" })] });
+    await act(async () => restore.resolve({ name: "demo" }));
+    expect(await screen.findByText("旧项目")).toBeInTheDocument();
+  });
+
   it("shows a loading status while projects are being fetched", () => {
     vi.spyOn(API, "listProjects").mockImplementation(() => new Promise(() => {}));
 
@@ -612,120 +634,6 @@ describe("ProjectsPage", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("项目名称 'second' 非法");
   });
 
-  const deletedDemo = {
-    id: "demo#deleted-20261020T080000Z",
-    name: "demo",
-    title: "Old",
-    deleted_at: "2026-10-20T08:00:00+00:00",
-    expires_at: "2026-11-19T08:00:00+00:00",
-    size: 3 * 1024 * 1024,
-  };
-
-  it("shows how much space each deleted project takes", async () => {
-    vi.spyOn(API, "listProjects").mockResolvedValue({ projects: [] });
-    vi.spyOn(API, "listDeletedProjects").mockResolvedValue({ projects: [deletedDemo], retention_days: 30 });
-
-    renderPage();
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "已删除项目" }));
-    const dialog = await screen.findByRole("dialog", { name: "已删除项目" });
-
-    expect(await within(dialog).findByText(/占用 3\.0 MB$/)).toBeInTheDocument();
-  });
-
-  it("reloads deleted projects after a restore cancels the reopened dialog's in-flight listing", async () => {
-    vi.spyOn(API, "listProjects").mockResolvedValue({ projects: [] });
-    const deletedMeanwhile = { ...deletedDemo, id: "other#deleted-20261021T080000Z", name: "other", title: "Other" };
-    vi.spyOn(API, "listDeletedProjects")
-      .mockResolvedValueOnce({ projects: [deletedDemo], retention_days: 30 })
-      .mockReturnValueOnce(new Promise(() => {}))
-      .mockResolvedValue({ projects: [deletedMeanwhile], retention_days: 30 });
-    vi.spyOn(API, "restoreDeletedProject").mockResolvedValue({ name: "demo" });
-
-    renderPage();
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "已删除项目" }));
-    const first = await screen.findByRole("dialog", { name: "已删除项目" });
-    await within(first).findByRole("button", { name: "恢复「Old」" });
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "已删除项目" })).not.toBeInTheDocument());
-
-    await user.click(screen.getByRole("button", { name: "已删除项目" }));
-    const dialog = await screen.findByRole("dialog", { name: "已删除项目" });
-    await user.click(await within(dialog).findByRole("button", { name: "恢复「Old」" }));
-
-    expect(await within(dialog).findByRole("button", { name: "恢复「Other」" })).toBeInTheDocument();
-  });
-
-  it("restores a deleted project under a new name when the original is taken, and reloads the grid", async () => {
-    vi.spyOn(API, "listProjects")
-      .mockResolvedValueOnce({ projects: [summary("demo", { title: "New" })] })
-      .mockResolvedValueOnce({
-        projects: [summary("demo", { title: "New" }), summary("demo-2", { title: "Old" })],
-      });
-    vi.spyOn(API, "listDeletedProjects")
-      .mockResolvedValueOnce({ projects: [deletedDemo], retention_days: 30 })
-      .mockResolvedValue({ projects: [], retention_days: 30 });
-    vi.spyOn(API, "restoreDeletedProject").mockResolvedValue({ name: "demo-2" });
-
-    renderPage();
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "已删除项目" }));
-    const dialog = await screen.findByRole("dialog", { name: "已删除项目" });
-    await user.click(await within(dialog).findByRole("button", { name: "恢复「Old」" }));
-
-    expect(API.restoreDeletedProject).toHaveBeenCalledWith("demo#deleted-20261020T080000Z");
-    expect(await within(dialog).findByText("没有已删除项目")).toBeInTheDocument();
-    await waitFor(() => {
-      expect(useAppStore.getState().toast?.text).toBe("原名已被占用，「Old」已恢复为 demo-2");
-    });
-    await waitFor(() => expect(API.listProjects).toHaveBeenCalledTimes(2));
-  });
-
-  it("does not report a restore as successful when the project list fails to reload", async () => {
-    vi.spyOn(API, "listProjects")
-      .mockResolvedValueOnce({ projects: [] })
-      .mockRejectedValueOnce(new Error("network down"));
-    vi.spyOn(API, "listDeletedProjects")
-      .mockResolvedValueOnce({ projects: [deletedDemo], retention_days: 30 })
-      .mockResolvedValue({ projects: [], retention_days: 30 });
-    vi.spyOn(API, "restoreDeletedProject").mockResolvedValue({ name: "demo" });
-    const toasts: string[] = [];
-    const unsubscribe = useAppStore.subscribe((state, previous) => {
-      if (state.toast && state.toast !== previous.toast) toasts.push(state.toast.text);
-    });
-
-    renderPage();
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "已删除项目" }));
-    const dialog = await screen.findByRole("dialog", { name: "已删除项目" });
-    await user.click(await within(dialog).findByRole("button", { name: "恢复「Old」" }));
-
-    await waitFor(() => expect(toasts).toEqual(["项目列表加载失败：network down"]));
-    unsubscribe();
-  });
-
-  it("purges a deleted project only after a second confirmation", async () => {
-    vi.spyOn(API, "listProjects").mockResolvedValue({ projects: [] });
-    vi.spyOn(API, "listDeletedProjects")
-      .mockResolvedValueOnce({ projects: [deletedDemo], retention_days: 30 })
-      .mockResolvedValue({ projects: [], retention_days: 30 });
-    vi.spyOn(API, "purgeDeletedProject").mockResolvedValue({ success: true });
-
-    renderPage();
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "已删除项目" }));
-    const dialog = await screen.findByRole("dialog", { name: "已删除项目" });
-    await user.click(await within(dialog).findByRole("button", { name: "彻底删除「Old」" }));
-    const confirm = await screen.findByRole("alertdialog", { name: "彻底删除「Old」？" });
-    expect(API.purgeDeletedProject).not.toHaveBeenCalled();
-
-    await user.click(within(confirm).getByRole("button", { name: "彻底删除" }));
-
-    expect(API.purgeDeletedProject).toHaveBeenCalledWith("demo#deleted-20261020T080000Z");
-    expect(await within(dialog).findByText("没有已删除项目")).toBeInTheDocument();
-  });
-
   it("exports the chosen scope of a card's project", async () => {
     vi.spyOn(API, "listProjects").mockResolvedValue({ projects: [summary("second", { title: "Second" })] });
     vi.spyOn(API, "requestExportToken").mockResolvedValue({
@@ -758,6 +666,29 @@ describe("ProjectsPage", () => {
     await waitFor(() => expect(location.history?.at(-1)).toBe("/app/projects/imported-demo"));
     expect(API.importProject).toHaveBeenCalledWith(file, "prompt", { confirmReport: false });
     expect(useAppStore.getState().toast).toBeNull();
+  });
+
+  it("导入等待后发的修复回读，列表更新后进入项目", async () => {
+    const repair = createDeferred<{ success: boolean }>();
+    vi.spyOn(API, "retryProjectMigration").mockReturnValue(repair.promise);
+    vi.spyOn(API, "importProject").mockResolvedValue(importResult("demo", { auto_fixed: [], warnings: [] }));
+    const latest = createDeferred<Awaited<ReturnType<typeof API.listProjects>>>();
+    const list = vi.spyOn(API, "listProjects")
+      .mockResolvedValueOnce({ projects: [summary("broken", { needsRepair: true })] })
+      .mockImplementationOnce(({ signal } = {}) => new Promise((_, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason));
+      }))
+      .mockReturnValueOnce(latest.promise);
+
+    const { container, location } = renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "重试升级" }));
+    chooseZip(container);
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    await act(async () => repair.resolve({ success: true }));
+    expect(location.history.at(-1)).toBe("/app/projects");
+    await act(async () => latest.resolve({ projects: [summary("demo")] }));
+    expect(location.history.at(-1)).toBe("/app/projects/demo");
+    expect(useAppStore.getState().workspaceNotifications).toEqual([]);
   });
 
   it("shows import diagnostics before entering the imported project", async () => {

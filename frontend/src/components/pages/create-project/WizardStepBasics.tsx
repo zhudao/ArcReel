@@ -1,10 +1,9 @@
-import { useId, type Ref } from "react";
+import { useId, type ReactNode, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { GenerationRouteCards } from "@/components/shared/model-config/GenerationRouteCards";
-import { GridStoryboardBar } from "@/components/shared/model-config/GridStoryboardBar";
 import type { GenerationRoute } from "@/utils/generation-mode";
 import { WizardSection } from "./WizardSection";
 
@@ -16,7 +15,6 @@ export interface WizardBasicsValue {
   contentMode: ContentMode | null;
   aspectRatio: "9:16" | "16:9";
   generationRoute: GenerationRoute | null;
-  gridStoryboard: boolean;
 }
 
 const CONTENT_MODES: readonly { mode: ContentMode; labelKey: string; descKey: string }[] = [
@@ -41,9 +39,13 @@ export interface WizardStepBasicsProps {
   value: WizardBasicsValue;
   onChange: (next: WizardBasicsValue) => void;
   titleRef?: Ref<HTMLInputElement>;
+  /** 广告简报输入；起点自带原文时由调用方关闭。 */
+  showBrief?: boolean;
+  /** 生成方式卡片下方的说明。 */
+  routeNote?: ReactNode;
 }
 
-export function WizardStepBasics({ value, onChange, titleRef }: WizardStepBasicsProps) {
+export function WizardStepBasics({ value, onChange, titleRef, showBrief = true, routeNote }: WizardStepBasicsProps) {
   const { t } = useTranslation("dashboard");
   const reactId = useId();
   const titleId = `${reactId}-title`;
@@ -77,7 +79,7 @@ export function WizardStepBasics({ value, onChange, titleRef }: WizardStepBasics
                 value={mode}
                 checked={value.contentMode === mode}
                 onChange={() =>
-                  onChange({ ...value, contentMode: mode, gridStoryboard: mode === "ad" ? false : value.gridStoryboard })
+                  onChange({ ...value, contentMode: mode })
                 }
                 className="sr-only"
               />
@@ -90,7 +92,7 @@ export function WizardStepBasics({ value, onChange, titleRef }: WizardStepBasics
         </div>
       </WizardSection>
 
-      {value.contentMode === "ad" && (
+      {showBrief && value.contentMode === "ad" && (
         <div className="flex flex-col gap-1.5">
           <label htmlFor={`${reactId}-brief`} className="text-sm font-medium">{t("ad_brief_title")}</label>
           <Textarea
@@ -127,16 +129,10 @@ export function WizardStepBasics({ value, onChange, titleRef }: WizardStepBasics
           onChange({
             ...value,
             generationRoute: next,
-            gridStoryboard: next === "storyboard" ? value.gridStoryboard : false,
           })
         }
       >
-        {value.generationRoute === "storyboard" && value.contentMode !== "ad" ? (
-          <GridStoryboardBar
-            checked={value.gridStoryboard}
-            onToggle={(next) => onChange({ ...value, gridStoryboard: next })}
-          />
-        ) : null}
+        {routeNote}
       </GenerationRouteCards>
     </div>
   );

@@ -1,4 +1,6 @@
 import type {
+  ActiveAgentSession,
+  ActiveAgentSessionsResponse,
   SessionMeta,
   AgentSessionConfigPatch,
   AgentSessionConfigSwitchResponse,
@@ -47,6 +49,7 @@ import type {
   ApprovalDecision,
   EngineCapabilities,
 } from "@/types/agent/assistant";
+import { isSessionAttention, isSessionStatus } from "@/types/agent/assistant";
 import i18n from "@/i18n";
 import {
   openSseStream,
@@ -74,6 +77,18 @@ function agentMemoryBase(scope: AgentMemoryScope): string {
 
 function assistantBase(projectName: string): string {
   return `/projects/${encodeURIComponent(projectName)}/assistant`;
+}
+
+function isActiveAgentSession(value: unknown): value is ActiveAgentSession {
+  if (!value || typeof value !== "object") return false;
+  return "id" in value && typeof value.id === "string" && !!value.id.trim()
+    && "project_name" in value && typeof value.project_name === "string" && !!value.project_name.trim()
+    && "title" in value && typeof value.title === "string"
+    && "updated_at" in value && typeof value.updated_at === "string"
+    && "status" in value && isSessionStatus(value.status)
+    && "attention" in value && isSessionAttention(value.attention)
+    && "episode_id" in value && (value.episode_id === null
+      || (typeof value.episode_id === "number" && Number.isSafeInteger(value.episode_id) && value.episode_id > 0));
 }
 
 export const agentApi = {
@@ -145,6 +160,16 @@ export const agentApi = {
     return apiTransport.request(`${agentMemoryBase(scope)}/rebuild-index`, { method: "POST" });
   },
 
+  /** 跨项目运行中或等你确认的会话，供大厅顶栏胶囊直达。 */
+  async listActiveAgentSessions(options: { signal?: AbortSignal } = {}): Promise<ActiveAgentSessionsResponse> {
+    const data = await apiTransport.request<unknown>("/agent/sessions/active", { signal: options.signal });
+    if (!data || typeof data !== "object" || !("sessions" in data)
+      || !Array.isArray(data.sessions) || !data.sessions.every(isActiveAgentSession)) {
+      throw new TypeError("Invalid active agent sessions response");
+    }
+    return { sessions: data.sessions };
+  },
+
   async listAssistantSessions(
     projectName: string,
     status: string | null = null,
@@ -189,10 +214,12 @@ export const agentApi = {
     sessionId?: string | null,
     images?: ImagePayload[],
     clientKey?: string,
-    sessionConfig?: AgentSessionConfigPatch
+    sessionConfig?: AgentSessionConfigPatch,
+    episodeId?: number,
   ): Promise<AcceptedMessageResponse> {
     const body: Record<string, unknown> = {
       content,
+      episode_id: episodeId,
       session_id: sessionId || undefined,
       images: images || [],
       client_key: clientKey || undefined,

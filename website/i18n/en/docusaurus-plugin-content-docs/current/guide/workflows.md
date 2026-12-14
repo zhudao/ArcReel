@@ -21,7 +21,7 @@ Projects based on source text also need a [content source](#content-sources). A 
 | Novel recap or narration-led video | Narration/Commentary | Start with Storyboard to Video to check each frame |
 | Continuous plot, character dialogue, or a complete screenplay | Drama | Choose Storyboard to Video to control the starting frame, or Reference to Video to send character and other asset sheets directly |
 | Product demo or short video with a target duration | Ad | Choose based on which images the model accepts and test product fidelity with real source images |
-| Design several shots in the same sequence together | Narration/Commentary or Drama | Storyboard to Video with grids enabled |
+| Design several shots in the same sequence together | Narration or Drama | Storyboard to Video, choosing Grid composite for a batch |
 
 Before creating the project, check the model's supported inputs in [Model Settings](./providers.md#model-settings).
 
@@ -175,7 +175,7 @@ An ad has one episode. You can enter a brief during creation and edit it later i
 
 #### Recommended Workflow {#ad-flow}
 
-1. In **Script**, check the audience, selling points and call to action. Enter voiceover copy and products for each shot. For reference video, use `@[Product name]` in the unit text.
+1. In **Script**, check the audience, selling points and call to action. Enter voiceover copy and products for each shot. For reference video, use `@[Product name]` in the shot script.
 2. In **Assets**, open a product to check its name, description and original photos. You can also select **Add product** and upload originals after creating the entry.
 3. In **Storyboard**, check product fidelity. Shots that reference a product use its original photos directly for image generation, even without a product sheet.
 4. In **Edit**, review pacing and total duration.
@@ -217,20 +217,18 @@ Uses a single storyboard image as the video input.
 
 ### 4.2 Multi-grid Storyboard Images in Storyboard to Video {#grid-storyboard-route}
 
-Multi-grid storyboards are not a separate generation mode but an image-generation method within storyboard to video. It generates multiple shots from the same passage together on one or more multi-grid storyboards; after review, each grid is split into an individual storyboard image for each shot, and each video is then generated separately. The video model still receives the individual storyboard image after splitting.
+In Storyboard to Video, you can generate a composite for several shots in the same passage. Review the composite, split it into individual storyboard images, then generate each video from its own image.
 
 Image generation takes two steps:
 
-1. **Generate**: produces only the grid image itself and leaves each shot's existing storyboard image unchanged. Review it in the episode page's **Storyboard grids** view; if you are not satisfied, regenerate it or upload your own grid image to replace it.
-2. **Split into storyboard images**: once you are satisfied, click **Split into storyboard images** in the **Storyboard grids** view, or agree in the conversation to let the Agent split it. Splitting overwrites every storyboard image the multi-grid storyboard covers for shots still in the script (shots since removed from the script are skipped); the previous storyboard images stay in the version history and can be rolled back.
+1. **Generate a composite**. In **Storyboard**, click **All shots**, then **Select**. Check the shots, choose **Grid composite**, and start generation. Existing storyboard images remain in use.
+2. **Split the composite**. In the inspector for a shot in the group, click **Review and split composite**. Check the image and shot IDs before confirming. If the image has changed, the workbench stops the split. Reopen the composite and review the new image. You can also authorize the Agent to split it in the conversation. Splitting updates every shot in the group that remains in the script. Shots with existing storyboard images get a new version. You can restore earlier images from version history.
 
 Multi-grid storyboards automatically use square 2×2 / 3×3 grids based on the number of shots. Each cell uses the same aspect ratio as the project video; when there are more shots, they are divided across multiple multi-grid storyboards according to the grid capacity. Denser 4×4 / 5×5 grids are available only when the image model's resolution tier is configured as 4K—the more cells a multi-grid storyboard contains, the lower the resolution of each cell, and dense grids at lower resolution tiers will degrade downstream video quality.
 
-Groups are set by chapter breaks: turn on **Set as chapter break** in the shot details, and a new group starts at that shot. Adding, removing, and reordering shots on the timeline, as well as chapter breaks, work the same way in grid projects.
+Grouping depends on chapter breaks in the script and each shot’s image model. Shots that inherit the project setting are grouped separately from shots with an explicit model, even if the two models currently match. Reordering shots preserves images already split from composites.
 
-After the grouping or the order within a group changes, the old multi-grid storyboard no longer matches the new group, so the group shows as not generated and needs to be regenerated. Storyboard images already split from a multi-grid storyboard are not affected and remain usable.
-
-When a few shots in a group are missing storyboard images, you can generate them one by one from the shot details instead of regenerating the whole group.
+When a few shots in a group are missing storyboard images, you can generate them one by one from the inspector instead of regenerating the whole group.
 
 #### Advantages {#grid-storyboard-pros}
 
@@ -253,7 +251,13 @@ When a few shots in a group are missing storyboard images, you can generate them
 
 ### 4.3 Reference to Video {#reference-video-route}
 
-Instead of using an ordinary storyboard as the sole input, the workflow directly provides reference images such as asset images of characters, scenes, props, or merchandise.
+Reference to Video skips storyboard images. Select a shot in **Storyboard** and edit its script directly in the inspector. Existing shot IDs such as `E1U4` stay the same.
+
+1. Type `@` and use the arrow keys and Enter or the mouse to choose a character, look, scene, prop, or product. `@[Lin/Raincoat]` references a specific look. `@[Lin]:{Wait for me}` identifies the speaker only. A product without a sheet can use the original photos you uploaded. Select **View final prompt** to check the text and images that will go to the model.
+2. Set the planned duration, keep the project default or select a video model for this shot, then save. You can keep typing during a save. Save again to include those edits. If another writer edited the same shot, review the latest script and decide whether to discard your draft or keep your changes on top of it.
+3. Check the price estimate. If the script calls for 5 seconds and the model requires 8, you can accept 8 seconds for generation and billing while keeping 5 seconds in the script. You can also change the script to 8 seconds and save. Select **Generate video** to submit. Check the duration again after changing the model or script.
+
+If someone changes the script during generation, the new video may appear only in the version history. With no current video, click **View versions**. With a current video, click **Open viewer** to compare two versions side by side or open **Versions** to switch clips.
 
 #### Advantages {#reference-video-pros}
 
@@ -332,22 +336,17 @@ Confirm:
 - Characters, scenes and props that first appear in each episode,
 - Content that must not be rewritten.
 
-Check references and speakers against registered assets. In reference-to-video projects, write asset references as `@[name]` in the unit text.
+Check references and speakers against registered assets. In reference-to-video projects, write asset references as `@[name]` in the shot script.
 
-### Stage 3: Asset Images {#stage-reference-assets}
+### Stage 3: Asset sheets {#stage-reference-assets}
 
-Confirm:
+**Assets** shows the whole project. Select a card to open its details. You can edit the description, generate a sheet, upload a finished image, or restore a version. Review recurring looks, locations, props, and products before you generate shots.
 
-- Main characters;
-- Recurring costumes;
-- Scenes;
-- Key props;
-- Merchandise;
-- Style references.
+Choose **Fill missing sheets for this episode** to see missing sheets referenced by the current script. Each row lists the shot IDs and an estimate when available. Sheets with an image or a generation in progress are skipped. Clear any rows you want to leave out. Clearing a missing base sheet also clears the looks that depend on it. Check the selection and price, then submit. The receipt shows which tasks started and which sheets were already available or in progress.
+
+If a generated sheet says **Description changed**, you can still use it for video. To keep it, save the description, select **Keep existing sheet**, and check the image and text together. Confirming costs nothing and leaves the image and version intact. When you switch back to that version, the workbench remembers the description you accepted for it. Other versions keep their own records. Changes to the project style or reference images can still make the sheet stale. Older versions without a record of the original inputs may lack this option.
 
 You can upload a replacement style reference while analysis is in progress. Only the latest upload can update the reference image and style description. Both are saved when its analysis succeeds.
-
-When a batch of asset sheets finishes, the project sends one summary notification. The summary counts any unavailable results separately. You can switch projects and return to receive the summary for a batch that was still running. After a browser refresh, the project shows tasks in progress again. Summaries for batches submitted before the refresh are no longer sent.
 
 When you generate reference audio with TTS in the character details, you can play the voice sample and confirm to save it when it is ready. If the dialog says the sample is no longer available, generate a new one or close the dialog.
 
@@ -364,7 +363,7 @@ When a generation or image edit task for a base sheet is queued or running, its 
 
 #### Merge assets registered twice {#merge-assets}
 
-When the same person, place, or object is registered as two assets (for example, "Old Wang" and "Wang Jianguo"), open the menu on one of the asset cards, choose **Merge into…**, and pick the asset of the same type to keep. Only characters, scenes, and props can be merged.
+When the same person, place, or object is registered as two assets (for example, "Old Wang" and "Wang Jianguo"), open the menu in the details of one of the assets, choose **Merge into…**, and pick the asset of the same type to keep. Only characters, scenes, and props can be merged.
 
 After the merge, references in every episode's final script, and prompt text point to the kept asset, and the merged asset's name and aliases become aliases of the kept asset. Derivatives of a merged character move to the kept character; a derivative with the same name as one the kept character already has (ignoring case) merges into the existing one, and its references point to the existing derivative. The kept asset's description, sheet, and other settings do not change.
 
@@ -374,12 +373,12 @@ The merged asset's description, sheet and version history, voice settings, refer
 
 #### Delete assets {#delete-assets}
 
-Open the menu on an asset card and choose **Delete**. Before you confirm, the dialog checks references in every episode's final script, and prompt text:
+Open the menu in the asset details and choose **Delete**. Before you confirm, the dialog checks references in every episode's final script, and prompt text:
 
 - If the asset is referenced, the dialog says which episodes reference it and how many times. Deleting doesn't rewrite those references, so shots that reference the asset will be blocked at generation. To keep the references, choose **Merge instead…** to [merge it into another asset of the same type](#merge-assets). Products can't be merged, so they don't have this button.
 - If nothing references the asset, the dialog only says the asset moves to the project trash.
 
-The asset moves to the project trash together with its sheet, version history, and derivatives, and is kept for 30 days. During that time you can restore it from the project trash under **Project Settings → Project files**; see [File View and Project Trash](./files-and-trash.md#assets).
+The asset moves to the project trash together with its sheet, version history, and derivatives, and is kept for 30 days. During that time you can restore it from the project trash under **Project Settings → Files & backup**; see [File View and Project Trash](./files-and-trash.md#assets).
 
 ### Stage 4: Small Sample {#stage-sample-clips}
 
@@ -401,6 +400,24 @@ Before starting, confirm:
 - Provider quota;
 - Failure retry strategy;
 - Disk space.
+
+#### Browse and Batch-Generate in Storyboard {#browse-and-batch-shots}
+
+The filmstrip at the bottom of **Storyboard** lists the episode's shots in script order. It grows automatically on wide screens, and you can switch it to small, medium, or large. Click a shot to review its text, duration, and models in the inspector; when no filter is active, drag the handle to reorder shots. The generate buttons at the bottom of the inspector show both the action and the estimated price. When no video model is available, the button area shows **Video model needed** with a link to model settings. Each shot uses the project's image and video models by default, and you can pick different ones per shot. Save unsaved changes before generating; when you switch shots or leave, the workbench asks whether to save or discard them.
+
+Click **Open viewer** and use the arrow keys to browse the episode. You can zoom and drag storyboard images and compare two versions side by side or with a slider. Videos support side-by-side comparison. If the storyboard image changes while a video is being generated, the resulting clip may be saved without being selected. Switch to **Video** on the stage and click **View versions** to preview it.
+
+Click **All shots** or press `Alt+G` to open the episode grid. Click **Select** before checking multiple shots. A batch can **Fill missing** or **Regenerate**, and storyboard images can be generated one by one or as a **Grid composite**. The list shows how many shots are new, regenerated, and skipped, with reasons. For grid composites, it also shows the number of calls after excluding skipped shots. Each composite counts as one call in the estimate. Only eligible shots on this list are submitted. If a skipped shot becomes available later, submit it separately. If you exit selection before the response arrives, check workspace notifications for the receipt for each shot.
+
+**Hand off to Agent** writes only the executable shots into the Agent draft, lists skipped shots with their reasons, and never sends the draft automatically. Shots with unsaved edits are skipped. When filling missing images one by one, check for a pending composite first. Splitting it can save the cost of generating those shots again. If you delete a shot from the composite, the original image remains in the project history but can no longer be split. Select the remaining shots for a new estimate.
+
+When the current shot is outside the filter results, the inspector is read-only. Choose **Go to first result**, or **Keep editing** to clear the filter.
+
+When an Agent, a background task, an external MCP client, or another window changes a shot or asset on screen, its border pulses twice over about three seconds. With reduced motion enabled, the border stays highlighted briefly. Dots on the filmstrip, episode list, or stage tabs indicate off-screen changes. Saving in the current window refreshes the content without a highlight. You still receive a batch notification when a grid composite requested in this window is ready.
+
+If you leave the Assets stage and switch episodes during an import from the asset library, the notification still lists the assets you imported. If the asset list fails to refresh, reload the page to see the changes. If you switch projects while importing assets or submitting a batch, choose **View** in the result notification to return to the original project. The workbench asks what to do with any unsaved edits before you leave.
+
+Workspace Notifications shows one result when a generation batch ends. Two submissions each get a result even if they share a task. Choose **View** to open the affected item, then **Back to where I was** to restore your position, filters, and checked items. A completed video may be available only in version history. Grid images still need review and splitting.
 
 #### Current, Stale, and Missing Artifacts {#artifact-currency}
 

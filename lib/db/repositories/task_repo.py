@@ -1,14 +1,16 @@
 """Async repository for generation task queue."""
 
 import logging
+import sqlite3
 import uuid
 from collections.abc import Awaitable, Callable, Collection
+from contextlib import AbstractContextManager
 from datetime import timedelta
 from typing import Any, Literal
 
 from sqlalchemy import ColumnElement, String, case, cast, func, literal, select, update
 from sqlalchemy import delete as sa_delete
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -21,12 +23,16 @@ from lib.db.repositories.base import BaseRepository, rowcount
 from lib.episode.episode_ids import parse_episode_resource_id
 from lib.generation.task_failure import bound_reason, collapse_cascade_reason, encode_failure, parse_failure
 from lib.generation.task_terminal_events import TERMINAL_TASK_STATUSES
+from lib.infra.async_thread import EventLoopBridge, run_sync_transaction, settle_transaction
 from lib.infra.error_params import FAILURE_MESSAGE_LIMIT
 
 logger = logging.getLogger(__name__)
 
+type TaskCommitGuard = Callable[[str], AbstractContextManager[None]]
+
 ACTIVE_TASK_STATUSES = ("queued", "running")
 ACTIVE_TASK_SNAPSHOT_LIMIT = 5000
+_PRIVATE_TASK_FIELDS = ("_request_identity", "_origin_window_id")
 
 
 def _retired_text_task(task_type: str, payload: object) -> bool:
@@ -98,7 +104,7 @@ def _task_to_dict(row: Task) -> dict[str, Any]:
         "resource_id": row.resource_id,
         "resource_type": row.resource_type,
         "script_file": row.script_file,
-        "payload": {k: v for k, v in _as_dict(row.payload_json).items() if k != "_request_identity"},
+        "payload": {k: v for k, v in _as_dict(row.payload_json).items() if k not in _PRIVATE_TASK_FIELDS},
         "status": row.status,
         "result": _as_dict(row.result_json),
         "error_message": row.error_message,
@@ -140,25 +146,21 @@ class TaskRepository(BaseRepository):
     def __init__(self, session: AsyncSession):
         super().__init__(session)
         self.terminal_events: list[dict[str, Any]] = []
+        self.finished_renders: list[tuple[str, str, dict[str, Any]]] = []
 
-    def _record_terminal_event(
-        self,
-        *,
-        task_id: str,
-        project_name: str,
-        status: str,
-        task_type: str | None = None,
-        episode: int | None = None,
-    ) -> None:
+    def _record_terminal_event(self, task: Task, status: str) -> None:
         """非终态调用是空操作：状态守卫兜住未来新增的非终态调用点，避免发出无对应动作的事件。"""
         if status in TERMINAL_TASK_STATUSES:
+            project_name, task_id = task.project_name, task.task_id
             event: dict[str, Any] = {
                 "task_id": task_id,
                 "project_name": project_name,
                 "status": status,
-                "task_type": task_type,
+                "task_type": task.task_type,
             }
-            if episode is not None:
+            if task.media_type == "render":
+                self.finished_renders.append((project_name, task_id, _as_dict(task.payload_json)))
+            if (episode := _task_episode(task)) is not None:
                 event["episode"] = episode
             self.terminal_events.append(event)
 
@@ -192,6 +194,30 @@ class TaskRepository(BaseRepository):
             unit_id = invalid or unit_ids[0]
             raise ValueError(f"batch '{batch_id}' does not own unit '{unit_id}' in project '{project_name}'")
 
+    async def _try_sqlite_writer(self) -> bool:
+        # 只尝试一次。编辑或删除不能等在途入队提交，归还连接前恢复原先的等待配置。
+        connection = await self.session.connection()
+        timeout = (await connection.exec_driver_sql("PRAGMA busy_timeout")).scalar_one()
+        try:
+            await connection.exec_driver_sql("PRAGMA busy_timeout=0")
+            await connection.exec_driver_sql("BEGIN IMMEDIATE")
+        except OperationalError as exc:
+            if getattr(exc.orig, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY:
+                return False
+            raise
+        finally:
+            await connection.exec_driver_sql(f"PRAGMA busy_timeout={timeout}")
+        return True
+
+    async def try_lock_render_enqueue(self, task_id: str, *, after_flush: bool) -> bool:
+        """在发布引用前和缺行核查前，分别取得同一把事务锁。"""
+        if self.session.get_bind().dialect.name == "sqlite":
+            # INSERT 成功后本事务已独占写锁。核查从新会话开始，取消也须等连接配置复原。
+            return after_flush or await settle_transaction(self._try_sqlite_writer())
+        # PG 客户端断线后 COMMIT 仍可能在服务端进行。
+        key = int.from_bytes(uuid.UUID(hex=task_id).bytes[:8], signed=True)
+        return bool(await self.session.scalar(select(func.pg_try_advisory_xact_lock(key))))
+
     async def enqueue(
         self,
         *,
@@ -211,6 +237,7 @@ class TaskRepository(BaseRepository):
         batch_id: str | None = None,
         batch_unit_id: str | None = None,
         batch_unit_ids: tuple[str, ...] = (),
+        commit_guard: TaskCommitGuard | None = None,
         new_task_guard: Callable[[AsyncSession, str], Awaitable[None]] | None = None,
         dedupe_guard: Callable[[dict[str, Any], str], None] | None = None,
     ) -> dict[str, Any]:
@@ -257,7 +284,7 @@ class TaskRepository(BaseRepository):
             await self.session.flush()
         except IntegrityError:
             await self.session.rollback()
-            result = await self.session.execute(
+            lookup = (
                 select(Task)
                 .where(
                     *_active_dedupe_clauses(
@@ -272,7 +299,14 @@ class TaskRepository(BaseRepository):
                 .order_by(Task.queued_at.desc())
                 .limit(1)
             )
-            existing = result.scalar_one_or_none()
+            if batch_id is not None:
+                # 选中在途任务后，终态写入须等成员提交，否则终态通知查不到复用它的批次。
+                if self.session.get_bind().dialect.name == "sqlite":
+                    connection = await self.session.connection()
+                    await connection.exec_driver_sql("BEGIN IMMEDIATE")
+                else:
+                    lookup = lookup.with_for_update(read=True)
+            existing = (await self.session.execute(lookup)).scalar_one_or_none()
             if existing:
                 task_id = existing.task_id
                 deduped = True
@@ -295,7 +329,17 @@ class TaskRepository(BaseRepository):
             )
             await self.session.flush()
 
-        await self.session.commit()
+        if commit_guard is None:
+            await self.session.commit()
+        else:
+            # 任务和成员都已 flush。工作线程内核验并持锁至提交完成，事件循环只执行本事务的 commit。
+            bridge = EventLoopBridge.capture()
+
+            def guarded_commit() -> None:
+                with commit_guard(resource_id):
+                    bridge.run(self.session.commit())
+
+            await run_sync_transaction(guarded_commit)
 
         return {
             "task_id": task_id,
@@ -456,6 +500,8 @@ class TaskRepository(BaseRepository):
         memberships = []
         for membership, task in rows.all():
             item = _task_to_dict(task)
+            if isinstance(task.payload_json, dict) and (window_id := task.payload_json.get("_origin_window_id")):
+                item["origin_window_id"] = window_id
             item.update(unit_id=membership.unit_id, deduped=membership.deduped)
             memberships.append(item)
 
@@ -623,9 +669,11 @@ class TaskRepository(BaseRepository):
         result = await self.session.execute(select(Task).where(Task.task_id == target_task_id))
         running_task = result.scalar_one()
         task_data = _task_to_dict(running_task)
-        # 仅认领者需要比较入队与执行模型，公开载荷和事件仍不包含请求摘要。
-        if isinstance(running_task.payload_json, dict) and "_request_identity" in running_task.payload_json:
-            task_data["_request_identity"] = running_task.payload_json["_request_identity"]
+        # 执行器更新请求摘要时需保留窗口归属。两者均不进入公开任务载荷。
+        if isinstance(running_task.payload_json, dict):
+            for key in _PRIVATE_TASK_FIELDS:
+                if key in running_task.payload_json:
+                    task_data[key] = running_task.payload_json[key]
         await self.session.commit()
         return task_data
 
@@ -654,13 +702,7 @@ class TaskRepository(BaseRepository):
         await self.session.flush()
         res = await self.session.execute(select(Task).where(Task.task_id == task_id))
         done_task = res.scalar_one()
-        self._record_terminal_event(
-            task_id=task_id,
-            project_name=done_task.project_name,
-            status="succeeded",
-            task_type=done_task.task_type,
-            episode=_task_episode(done_task),
-        )
+        self._record_terminal_event(done_task, "succeeded")
         await self.session.commit()
         return affected
 
@@ -765,13 +807,7 @@ class TaskRepository(BaseRepository):
         await self.session.flush()
         res = await self.session.execute(select(Task).where(Task.task_id == task_id))
         failed_task = res.scalar_one()
-        self._record_terminal_event(
-            task_id=task_id,
-            project_name=failed_task.project_name,
-            status="failed",
-            task_type=failed_task.task_type,
-            episode=_task_episode(failed_task),
-        )
+        self._record_terminal_event(failed_task, "failed")
         return affected
 
     async def _cascade_failed_queued(self, *, task_id: str, error_message: str) -> int:
@@ -905,13 +941,7 @@ class TaskRepository(BaseRepository):
         res = await self.session.execute(select(Task).where(Task.task_id == task_id))
         cancelled_task = res.scalar_one()
         task_data = _task_to_dict(cancelled_task)
-        self._record_terminal_event(
-            task_id=task_id,
-            project_name=cancelled_task.project_name,
-            status="cancelled",
-            task_type=cancelled_task.task_type,
-            episode=_task_episode(cancelled_task),
-        )
+        self._record_terminal_event(cancelled_task, "cancelled")
 
         cancelled.append(task_data)
         dependents = await self.session.execute(
@@ -1084,13 +1114,7 @@ class TaskRepository(BaseRepository):
             select(Task).where(Task.task_id.in_(task_ids), Task.status == "cancelled")
         )
         for updated_task in refreshed.scalars().all():
-            self._record_terminal_event(
-                task_id=updated_task.task_id,
-                project_name=project_name,
-                status="cancelled",
-                task_type=updated_task.task_type,
-                episode=_task_episode(updated_task),
-            )
+            self._record_terminal_event(updated_task, "cancelled")
 
         await self.session.commit()
         skipped = len(task_ids) - cancelled_count

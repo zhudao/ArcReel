@@ -4,7 +4,9 @@ import type { TFunction } from "i18next";
 import { parseIsoTimestamp } from "@/utils/date-format";
 import { itemPositionLabel } from "@/utils/episode-display";
 import { episodeItemKind } from "@/utils/episode-item";
-import type { EditTimelineIssue, EditTimelineReadout, EditTimelineSummary } from "@/types/edit-timeline";
+import type { EditTimelineReadout, EditTimelineSummary } from "@/types/edit-timeline";
+
+export { formatClock, formatSeconds, rulerStep, unitHue } from "@/components/studio/edit/timeline-format";
 
 export function pickDefaultTimeline(timelines: readonly EditTimelineSummary[]): string | null {
   let best: EditTimelineSummary | null = null;
@@ -20,30 +22,10 @@ export function pickDefaultTimeline(timelines: readonly EditTimelineSummary[]): 
   return best?.id ?? null;
 }
 
-export function issueClipIds(readout: EditTimelineReadout, code: EditTimelineIssue["code"]): Set<string> {
-  return new Set(readout.issues.filter((issue) => issue.code === code).flatMap((issue) => issue.clip_ids));
-}
-
 export function unusedUnitIds(readout: EditTimelineReadout): string[] {
   return readout.issues
     .filter((issue) => issue.code === "unit_unused" && issue.unit_id)
     .map((issue) => issue.unit_id as string);
-}
-
-export function formatClock(seconds: number): string {
-  const safe = Math.max(0, seconds);
-  const minutes = Math.floor(safe / 60);
-  const rest = safe - minutes * 60;
-  return `${String(minutes).padStart(2, "0")}:${rest.toFixed(1).padStart(4, "0")}`;
-}
-
-export function formatSeconds(seconds: number): string {
-  return String(Number(seconds.toFixed(2)));
-}
-
-export function rulerStep(duration: number): number {
-  const steps = [1, 2, 5, 10, 15, 30, 60, 120, 300];
-  return steps.find((step) => duration / step <= 12) ?? 600;
 }
 
 type UnitAssets = { video_thumbnail?: string | null; storyboard_image?: string | null };
@@ -91,10 +73,4 @@ export function isReferenceVideoScript(script: unknown): boolean {
 
 export function unitVideoPath(referenceVideo: boolean, unitId: string): string {
   return referenceVideo ? `reference_videos/${unitId}.mp4` : `videos/scene_${unitId}.mp4`;
-}
-
-export function unitHue(unitId: string): number {
-  let hash = 0;
-  for (const char of unitId) hash = (hash * 31 + char.charCodeAt(0)) % 360;
-  return (hash * 67 + 210) % 360;
 }

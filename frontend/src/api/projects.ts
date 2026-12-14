@@ -9,8 +9,10 @@ import type {
   ExportDiagnostics,
   FinalCutStatus,
   JianyingDraftStatus,
-  JianyingVersion,
+  RenderDownload,
   RenderOptions,
+  StoryboardExportStatus,
+  StoryboardFormat,
   RenderSubmission,
   SubtitleMode,
   ImportFailureDiagnostics,
@@ -42,6 +44,8 @@ import type {
 import type {
   EditTimelinePreviewMedia,
   EditTimelineReadout,
+  EditTimelineRequest,
+  EditTimelineResult,
   EditTimelineSummary,
   ProjectBgm,
   TimelineNarration,
@@ -49,6 +53,7 @@ import type {
 import type {
   SourceKind,
 } from "@/types/projects/episodes-view";
+import { isSessionAttention, isSessionStatus } from "@/types/agent/assistant";
 import i18n from "@/i18n";
 import {
   openSseStream,
@@ -92,8 +97,7 @@ function parseSessionActivity(
 ): AssistantSessionActivityPayload | null {
   const { project_name, session_id, status, attention, resumed } = payload;
   if (project_name !== projectName || typeof session_id !== "string" || !session_id.trim()) return null;
-  if (status !== "idle" && status !== "running" && status !== "completed" && status !== "error" && status !== "interrupted") return null;
-  if (attention !== null && attention !== "approval" && attention !== "question") return null;
+  if (!isSessionStatus(status) || !isSessionAttention(attention)) return null;
   if (typeof resumed !== "boolean") return null;
   return { project_name, session_id, status, attention, resumed };
 }
@@ -363,7 +367,7 @@ export const projectsApi = {
   },
 
   /**
-   * 入队渲染成片（最新修订）。组件经 actions/render 调用。
+   * 入队渲染成片（默认最新修订）。组件经 actions/render 调用。
    * @enqueue
    */
   async renderFinalCut(
@@ -389,13 +393,13 @@ export const projectsApi = {
   },
 
   /**
-   * 入队导出剪映草稿（最新修订，旁白版本省略时按项目默认）。组件经 actions/render 调用。
+   * 入队导出剪映草稿（默认最新修订，旁白版本省略时按项目默认）。组件经 actions/render 调用。
    * @enqueue
    */
   async exportJianyingDraft(
     projectName: string,
     timelineId: string,
-    options: { narration?: TimelineNarration } = {}
+    options: { narration?: TimelineNarration; revision?: number } = {}
   ): Promise<RenderSubmission> {
     return apiTransport.request(`${editTimelinePath(projectName, timelineId)}/jianying-draft`, {
       method: "POST",
@@ -403,21 +407,36 @@ export const projectsApi = {
     });
   },
 
-  getJianyingDraftDownloadUrl(
-    projectName: string,
-    timelineId: string,
-    draftPath: string,
-    downloadToken: string,
-    jianyingVersion: JianyingVersion,
-    narration?: TimelineNarration
-  ): string {
-    const query = new URLSearchParams({
-      draft_path: draftPath,
-      download_token: downloadToken,
-      jianying_version: jianyingVersion,
-      ...(narration ? { narration } : {}),
+  async getStoryboardExportStatus(
+    project: string, timeline: string, kind: StoryboardFormat, revision: number, signal: AbortSignal,
+  ): Promise<StoryboardExportStatus> {
+    return apiTransport.request(`${editTimelinePath(project, timeline)}/storyboards/${kind}?revision=${revision}`, { signal });
+  },
+
+  /** @enqueue */
+  async exportStoryboards(
+    project: string, timeline: string, kind: StoryboardFormat, revision: number,
+  ): Promise<RenderSubmission> {
+    return apiTransport.request(`${editTimelinePath(project, timeline)}/storyboards/${kind}?revision=${revision}`, { method: "POST" });
+  },
+
+  async requestRenderToken(
+    project: string, timeline: string, file: RenderDownload,
+  ): Promise<{ download_token: string; expires_in: number }> {
+    return apiTransport.request(`${editTimelinePath(project, timeline)}/download/token`, {
+      method: "POST",
+      body: JSON.stringify(file),
     });
-    return `${API_BASE}${editTimelinePath(projectName, timelineId)}/jianying-draft/download?${query.toString()}`;
+  },
+
+  getRenderDownloadUrl(project: string, timeline: string, file: RenderDownload, token: string): string {
+    const { kind, ...options } = file;
+    const path = kind === "final_cut" ? "final-cut" : kind === "jianying_draft" ? "jianying-draft" : `storyboards/${kind}`;
+    const query = new URLSearchParams({ download_token: token });
+    for (const [key, value] of Object.entries(options)) {
+      if (value !== null) query.set(key, String(value));
+    }
+    return `${API_BASE}${editTimelinePath(project, timeline)}/${path}/download?${query}`;
   },
 
   async getPresentation(
@@ -458,12 +477,20 @@ export const projectsApi = {
   async getEditTimeline(
     projectName: string,
     timelineId: string,
-    options: { signal?: AbortSignal } = {},
+    options: { signal?: AbortSignal; revision?: number } = {},
   ): Promise<EditTimelineReadout> {
+    const suffix = options.revision === undefined ? "" : `?revision=${options.revision}`;
     return apiTransport.request(
-      editTimelinePath(projectName, timelineId),
+      editTimelinePath(projectName, timelineId) + suffix,
       { signal: options.signal },
     );
+  },
+
+  async editTimeline(projectName: string, timelineId: string, draft: EditTimelineRequest): Promise<EditTimelineResult> {
+    return apiTransport.request(`${editTimelinePath(projectName, timelineId)}/edit`, {
+      method: "POST",
+      body: JSON.stringify(draft),
+    });
   },
 
   async renameEditTimeline(
@@ -487,12 +514,17 @@ export const projectsApi = {
   async getEditTimelinePreviewMedia(
     projectName: string,
     timelineId: string,
-    options: { signal?: AbortSignal } = {},
+    options: { signal?: AbortSignal; revision?: number } = {},
   ): Promise<EditTimelinePreviewMedia> {
+    const suffix = options.revision === undefined ? "" : `?revision=${options.revision}`;
     return apiTransport.request(
-      `${editTimelinePath(projectName, timelineId)}/preview-media`,
+      `${editTimelinePath(projectName, timelineId)}/preview-media${suffix}`,
       { signal: options.signal },
     );
+  },
+
+  async listProjectBgm(projectName: string, options: { signal?: AbortSignal } = {}): Promise<{ bgm: ProjectBgm[] }> {
+    return apiTransport.request(`/projects/${encodeURIComponent(projectName)}/bgm`, { signal: options.signal });
   },
 
   async uploadBgm(projectName: string, file: File): Promise<{ success: boolean; bgm: ProjectBgm }> {

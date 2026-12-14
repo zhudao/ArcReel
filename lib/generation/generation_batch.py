@@ -29,6 +29,7 @@ from lib.generation.generation_result import (
 )
 from lib.generation.task_terminal_events import TERMINAL_TASK_STATUSES
 from lib.i18n import _ as translate_default
+from lib.project.focus import TimelineTarget
 
 GenerationBatchMemberStatus = Literal["queued", "running", "succeeded", "failed", "cancelled", "blocked"]
 GenerationBatchSubmissionState = Literal["submitting", "submitted"]
@@ -609,6 +610,13 @@ def build_generation_batch_read_model(
                 )
             continue
         authoring = (task.get("result") or {}) if task["task_type"] == "text_episode_script" else {}
+        # 导出完成后按已登记的时间线定位，不从产物名或当前选中集反推。
+        target = None
+        if task.get("media_type") == "render" and requested.artifact_key:
+            episode, timeline, *_ = ArtifactKey.decode(requested.artifact_key).components
+            target = TimelineTarget(
+                episode_id=int(episode), timeline_id=str(timeline), version=(task.get("payload") or {}).get("revision")
+            )
         members.append(
             GenerationBatchMember(
                 unit_id=unit_id,
@@ -617,7 +625,7 @@ def build_generation_batch_read_model(
                 status=task["status"],
                 receipt="existing" if task["deduped"] else "submitted",
                 task={
-                    key: task.get(key)
+                    key: task[key]
                     for key in (
                         "task_id",
                         "batch_id",
@@ -631,8 +639,11 @@ def build_generation_batch_read_model(
                         "source",
                         "queued_at",
                         "updated_at",
+                        "origin_window_id",
                     )
-                },
+                    if key in task
+                }
+                | ({"target": target.model_dump(mode="json")} if target else {}),
                 deduped=bool(task["deduped"]),
                 outcome=authoring.get("outcome"),
                 written_ids=authoring.get("written_ids"),

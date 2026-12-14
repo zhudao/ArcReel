@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useAuthStore } from "./auth-store";
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/utils/storage";
 import type {
   FocusTarget,
@@ -15,6 +16,8 @@ interface ToastAction {
   label: string;
   onClick: () => void;
 }
+
+export type AppNotification = WorkspaceNotification & { action?: ToastAction; scope?: "global" };
 
 export interface Toast {
   id: string;
@@ -81,10 +84,10 @@ interface AppState {
   pushNotification: (
     text: string,
     tone?: Toast["tone"],
-    options?: { target?: WorkspaceNotification["target"] },
+    options?: { target?: WorkspaceNotification["target"]; action?: ToastAction; silent?: boolean; scope?: "global" },
   ) => string;
   updateNotificationText: (id: string, text: string) => void;
-  workspaceNotifications: WorkspaceNotification[];
+  workspaceNotifications: AppNotification[];
   markAllWorkspaceNotificationsRead: () => void;
   removeWorkspaceNotification: (id: string) => void;
   clearWorkspaceNotifications: () => void;
@@ -182,9 +185,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       toast: { id: `${Date.now()}-${Math.random()}`, text, tone, action: options?.action },
     }),
   pushNotification: (text, tone = "info", options) => {
-    const note = buildWorkspaceNotification({ text, tone, target: options?.target ?? null });
+    const note = {
+      ...buildWorkspaceNotification({ text, tone, target: options?.target ?? null }),
+      scope: options?.target ? undefined : options?.scope,
+      // 项目内目标由当前工作台重新校验。只有独立的返回入口需要随通知保留。
+      action: options?.target ? undefined : options?.action,
+    };
     set((s) => ({
-      toast: { id: note.id, text, tone },
+      toast: options?.silent ? s.toast : { id: note.id, text, tone, action: options?.action },
       workspaceNotifications: [note, ...s.workspaceNotifications].slice(0, MAX_WORKSPACE_NOTIFICATIONS),
     }));
     return note.id;
@@ -204,7 +212,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => ({
       workspaceNotifications: s.workspaceNotifications.filter((item) => item.id !== id),
     })),
-  clearWorkspaceNotifications: () => set({ workspaceNotifications: [] }),
+  clearWorkspaceNotifications: () => set((s) => ({
+    workspaceNotifications: s.workspaceNotifications.filter((item) => item.scope === "global"),
+  })),
 
   assistantFocus: null,
   requestAssistantFocus: (target) => set({ assistantFocus: { ...target }, assistantPanelOpen: true }),
@@ -235,6 +245,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   gridsRevision: 0,
   invalidateGrids: () => set((s) => ({ gridsRevision: s.gridsRevision + 1 })),
+
 
   trashRevision: 0,
   invalidateTrash: () => set((s) => ({ trashRevision: s.trashRevision + 1 })),
@@ -273,3 +284,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     );
   },
 }));
+
+useAuthStore.subscribe((state, previous) => {
+  if (state.sessionVersion !== previous.sessionVersion) {
+    useAppStore.setState({ toast: null, workspaceNotifications: [] });
+  }
+});

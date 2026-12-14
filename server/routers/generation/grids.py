@@ -10,10 +10,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, File, HTTPException, Request, UploadFile
-from pydantic import BaseModel
+from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
+from pydantic import BaseModel, Field
 
 from lib.artifacts.artifact_activation import (
+    ArtifactCurrencyResolver,
     register_current_resource_artifact,
     resolve_artifact_episode,
     resolve_current_resource_artifact_basis,
@@ -30,7 +31,7 @@ from lib.infra.async_thread import run_noninterruptible_sync, run_sync_transacti
 from lib.infra.image_utils import MAX_UPLOAD_PIXELS, ImagePixelLimitError, normalize_storyboard_upload
 from lib.infra.json_io import domain_error_on_value_error
 from lib.material.formal_objects import formal_commit
-from lib.material.work_files import material_file_present
+from lib.material.work_files import local_work_files, material_file_present
 from lib.project.project_change_hints import project_change_source
 from lib.project.project_manager import get_project_manager
 from lib.script.grid.grid_access import ensure_grid_writable
@@ -39,6 +40,7 @@ from lib.script.grid.grid_resolution import resolve_large_grid_allowed
 from lib.script.grid.layout import grid_aspect_ratio_for, max_cell_count, plan_grid_chunks, video_aspect_ratio_of
 from lib.script.grid.models import GridGeneration, build_grid_task_payload
 from lib.script.grid.prompt_builder import pending_grid_prompt_ids
+from lib.script.shot_models import image_project
 from lib.script.storyboard_sequence import get_storyboard_items, group_scenes_by_segment_break
 from server.http.auth import CurrentUser
 from server.http.i18n import DisplayNamesCatalog, Translator
@@ -56,13 +58,20 @@ from server.services.currency.upload_finalize import (
     validate_upload,
 )
 from server.services.grid.grid_error import present_grid_for_rest
-from server.services.grid.grid_split import GridImageNotReadyError, apply_grid_split
+from server.services.grid.grid_split import (
+    GridImageChangedError,
+    GridImageNotReadyError,
+    GridReviewConflictError,
+    apply_grid_split,
+    read_grid_composite,
+)
 from server.services.grid.grid_submission import (
     BlockedScene,
     GridSubmissionPlan,
     commit_grid_submission,
     ensure_grid_submittable,
     grid_is_in_flight,
+    grid_ready_for_review,
     grid_submission_section,
     plan_grid_submission,
     queue_active_grid_tasks,
@@ -75,7 +84,7 @@ router = APIRouter(prefix="/projects/{project_name}", tags=["grids"])
 
 class GenerateGridRequest(BaseModel):
     script_file: str
-    scene_ids: list[str] | None = None
+    scene_ids: list[str] | None = Field(default=None, min_length=1)
 
 
 class GenerateGridResponse(BaseModel):
@@ -121,7 +130,7 @@ async def generate_grid(
     """提交宫格联合图生成任务到队列，立即返回 grid_ids、task_ids 与两者的逐项映射。
 
     不传 scene_ids 时缺失即生成：只为仍缺分镜图的分组出图，联合图已就绪而未切分落格的宫格
-    跳过（``unsplit_grid_ids``）；传 scene_ids 时重生成包含这些分镜的宫格。同一组分镜的宫格
+    跳过（``unsplit_grid_ids``）；传 scene_ids 时只为选中的镜头生成联合图。同一组分镜的宫格
     正在生成时沿用在途记录，入队去重、不重复计费。任务只产出联合图，切分落格由用户审阅后另行发起。
 
     规划与落地见 :mod:`server.services.grid.grid_submission`；准入是整批的，任一分镜受阻即
@@ -143,7 +152,7 @@ async def generate_grid(
             script=script,
             script_file=req.script_file,
             episode=episode,
-            scene_ids=req.scene_ids or None,
+            scene_ids=req.scene_ids,
             section=section,
             active_grid_tasks=queue_active_grid_tasks(
                 queue, project_name=project_name, script_file=req.script_file, user_id=user.id
@@ -289,10 +298,20 @@ async def get_grid_capability(
 
 
 @router.get("/grids")
-async def list_grids(project_name: str, request: Request, _t: Translator, names: DisplayNamesCatalog):
-    """列出项目下所有宫格图记录。"""
+async def list_grids(
+    project_name: str, request: Request, _t: Translator, names: DisplayNamesCatalog, review_episode: int | None = None
+):
+    """默认列出全部记录。工作台只查询指定集可审阅的联合图。"""
 
-    records = await asyncio.to_thread(lambda: GridManager(_grid_project_path(project_name)).list_all())
+    def load():
+        path = _grid_project_path(project_name)
+        records = GridManager(path).list_all()
+        if review_episode is None:
+            return records
+        resolver = ArtifactCurrencyResolver(path)
+        return [g for g in records if g.episode == review_episode and grid_ready_for_review(g, resolver)]
+
+    records = await asyncio.to_thread(load)
     return await present_request_diagnostics([present_grid_for_rest(g, _t, names) for g in records], request, _t)
 
 
@@ -380,6 +399,7 @@ async def regenerate_grid(project_name: str, grid_id: str, user: CurrentUser):
             raise BadRequestError("script_item_not_found", id=", ".join(sorted(missing)))
         require_admitted_storyboard_references(project, members)
         _require_grid_prompts_written(members, id_field)
+        project = image_project(project, script, grid.scene_ids)
         image_limit = await reference_image_limit(project_name, project, project_path)
         try:
             ref_count = await asyncio.to_thread(
@@ -421,8 +441,34 @@ async def regenerate_grid(project_name: str, grid_id: str, user: CurrentUser):
         )
 
 
+@router.get("/grids/{grid_id}/preview", response_class=Response)
+async def preview_grid(project_name: str, grid_id: str) -> Response:
+    """返回审阅用的联合图及其内容摘要。重新打开时总是读取当前图片。"""
+
+    def _resolve() -> tuple[Path, Path]:
+        project = _grid_project_path(project_name)
+        grid = _load_grid_or_404(project, grid_id)
+        if not grid.grid_image_path:
+            raise BadRequestError("grid_image_not_ready", grid_id=grid_id)
+        return project, GridManager(project).image_path(grid_id)
+
+    project, path = await asyncio.to_thread(_resolve)
+    async with local_work_files(project, [path]):
+        try:
+            image, digest = await asyncio.to_thread(read_grid_composite, path)
+        except FileNotFoundError as exc:
+            raise BadRequestError("grid_image_not_ready", grid_id=grid_id) from exc
+    return Response(image, media_type="image/png", headers={"Cache-Control": "no-store", "X-ArcReel-SHA256": digest})
+
+
+class GridSplitRequest(BaseModel):
+    """可选：审阅时看到的联合图的 SHA-256。传入时只切尚未切分且仍有成员的这份内容。"""
+
+    expected_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+
 @router.post("/grids/{grid_id}/split")
-async def split_grid(project_name: str, grid_id: str, user: CurrentUser):
+async def split_grid(project_name: str, grid_id: str, user: CurrentUser, body: GridSplitRequest | None = None):
     """按当前联合图切分并覆写各分镜格——唯一覆写分镜格的操作，直接执行不设确认。
 
     逐格覆写前旧文件补登版本、覆写后登记新版本；frame_chain 中已不在剧本内的
@@ -439,9 +485,17 @@ async def split_grid(project_name: str, grid_id: str, user: CurrentUser):
 
         try:
             with project_change_source("webui"):
-                result = await apply_grid_split(project_name, grid)
+                result = await apply_grid_split(
+                    project_name, grid, expected_sha256=body.expected_sha256 if body else None
+                )
         except GridImageNotReadyError as exc:
+            if body and body.expected_sha256:
+                raise ConflictError("grid_review_conflict") from exc
             raise BadRequestError("grid_image_not_ready", grid_id=grid_id) from exc
+        except GridImageChangedError as exc:
+            raise ConflictError("grid_image_changed") from exc
+        except GridReviewConflictError as exc:
+            raise ConflictError("grid_review_conflict") from exc
 
     return {
         "success": True,

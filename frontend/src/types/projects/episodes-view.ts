@@ -10,9 +10,11 @@ export interface StopEpisodePlanningResponse {
 }
 
 export interface CreateEpisodeBody {
+  if_empty?: boolean;
   after?: number | null;
   title?: string;
   hook?: string;
+  source_kind?: SourceKind;
 }
 
 export interface EpisodeDeletionImpact {

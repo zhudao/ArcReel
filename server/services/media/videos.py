@@ -18,6 +18,8 @@ from lib.artifacts.artifact_activation import (
 )
 from lib.artifacts.artifact_manifest import ArtifactKey, ArtifactManifestError, ArtifactStatus
 from lib.artifacts.video_visual_provenance import resolve_video_aspect_ratio
+from lib.db.repositories.task_repo import TaskCommitGuard
+from lib.edit_timeline.errors import EditTimelineError
 from lib.episode.episode_ids import describe_episode_for_agent
 from lib.generation.batch_admission import (
     BatchAdmission,
@@ -50,6 +52,7 @@ from lib.project.project_manager import ProjectManager, is_reference_video_proje
 from lib.script.reference_video.request_projection import ReferenceRequestOptions
 from lib.script.script_models import get_generated_assets, resolve_content_mode
 from lib.script.script_skeleton import ensure_route_skeleton, resolve_script_kind
+from lib.script.shot_models import shot_project
 from lib.script.storyboard_sequence import get_storyboard_items
 from lib.speech.speech_composition import (
     SpeechAdmissionError,
@@ -205,6 +208,13 @@ class _VideoCall:
     caller: CallerContext
     services: Services
     preview: bool
+    commit_guard: TaskCommitGuard | None = None
+    preflight: GenerationBatchResult | None = None
+
+    def result_builder(self, operation: str, selection: GenerationSelectionMode) -> GenerationResultBuilder:
+        if self.preflight is not None:
+            return GenerationResultBuilder.from_preflight(self.preflight)
+        return GenerationResultBuilder(operation, selection)
 
     @property
     def project_name(self) -> str:
@@ -310,6 +320,7 @@ def _preview_outcome(
     builder: GenerationResultBuilder,
     log: list[str],
     *,
+    states: Mapping[str, GenerationTargetState] | None = None,
     storyboard_durations: Mapping[str, object] | None = None,
     storyboard_costs: Mapping[str, Mapping[str, object] | None] | None = None,
 ) -> ToolOutcome[Any]:
@@ -321,6 +332,13 @@ def _preview_outcome(
         storyboard_durations=storyboard_durations,
         storyboard_costs=storyboard_costs,
     )
+    if states:
+        sheet = replace(
+            sheet,
+            units=tuple(
+                replace(u, redo=u.unit_id in states and artifact_is_reusable(states[u.unit_id])) for u in sheet.units
+            ),
+        )
     return ToolOutcome(value={"video_quote": sheet, "summary": sheet.summary(log)})
 
 
@@ -612,6 +630,7 @@ async def _generate_reference_units(
         spec.advisory_provider_id = admitted[spec.resource_id].advisory_provider_id
         spec.unit_id = spec.resource_id
         spec.source = call.caller.source
+        spec.commit_guard = call.commit_guard
 
     submitted = await submit_media_generation(
         scope=call.scope,
@@ -675,7 +694,7 @@ async def _run_reference_batch(
         return resolver, video_target_states(units, "unit_id", episode=episode, resolver=resolver)
 
     currency, states = await asyncio.to_thread(load_states)
-    builder = GenerationResultBuilder(operation, selection)
+    builder = call.result_builder(operation, selection)
     result = await _generate_reference_units(
         call=call,
         units=units,
@@ -694,7 +713,7 @@ async def _run_reference_batch(
         reuse_existing=lambda unit: reuse_existing(currency, unit),
     )
     if isinstance(result, ReferenceGenerationPreview):
-        return _preview_outcome(result.admission, builder, log)
+        return _preview_outcome(result.admission, builder, log, states=states)
     if isinstance(result, BatchAdmissionRefused):
         return _batch_admission_response(result, log, builder, states)
     if not call.caller.blocks_for_completion and result.batch is not None:
@@ -1012,38 +1031,55 @@ class _StoryboardBatch:
         """整批准入后提交；准入未通过则零任务入队地转述拒绝，预检则只报价。"""
 
         items_by_id = {str(storyboard_item_id(item, self.screening.id_field) or ""): item for item in items}
-        facts, end_frame_facts = (
-            await storyboard_video_request_facts(
-                self.sb.project,
+        groups: dict[str | None, list[TaskSpec]] = {}
+        for spec in specs:
+            groups.setdefault(items_by_id[spec.resource_id].get("video_model"), []).append(spec)
+        tickets = list(extra_tickets)
+        facts_by_id = {}
+        for model, group in groups.items():
+            effective = shot_project(self.sb.project, {"video_model": model})
+            members = [items_by_id[spec.resource_id] for spec in group]
+            facts, end_frame_facts = await storyboard_video_request_facts(
+                effective,
                 self.call.services.capabilities,
-                has_end_frame=any(items_by_id[spec.resource_id].get("end_frame_image") for spec in specs),
+                has_end_frame=any(item.get("end_frame_image") for item in members),
             )
-            if specs
-            else (None, None)
-        )
-        admission = await _admit_storyboard_specs(
-            call=self.call,
-            project=self.sb.project,
-            script=self.request.script,
-            script_filename=self.request.script_filename,
-            items=items,
-            id_field=self.screening.id_field,
-            specs=specs,
-            operation=self.operation,
-            selection=self.selection,
-            extra_tickets=extra_tickets,
-            video_request_facts=facts,
-            end_frame_facts=end_frame_facts,
-        )
+            for spec in group:
+                key = spec.resource_id
+                facts_by_id[key] = end_frame_facts if items_by_id[key].get("end_frame_image") else facts
+            admitted_group = await _admit_storyboard_specs(
+                call=self.call,
+                project=effective,
+                script=self.request.script,
+                script_filename=self.request.script_filename,
+                items=members,
+                id_field=self.screening.id_field,
+                specs=group,
+                operation=self.operation,
+                selection=self.selection,
+                extra_tickets=[],
+                video_request_facts=facts,
+                end_frame_facts=end_frame_facts,
+            )
+            tickets.extend(admitted_group.tickets)
+        admission = BatchAdmission(operation=self.operation, selection=self.selection, tickets=tuple(tickets))
         if self.call.preview:
-            durations = {spec.resource_id: items_by_id[spec.resource_id].get("duration_seconds") for spec in specs}
+            durations = {
+                spec.resource_id: (
+                    items_by_id[spec.resource_id].get("duration_seconds")
+                    if items_by_id[spec.resource_id].get("duration_seconds") is not None
+                    else self.sb.project.get("default_duration")
+                )
+                for spec in specs
+            }
             return _preview_outcome(
                 admission,
                 self.builder,
                 self.log,
+                states=self.states,
                 storyboard_durations=durations,
                 storyboard_costs=await quote_storyboard_video_units(
-                    {key: end_frame_facts if items_by_id[key].get("end_frame_image") else facts for key in durations},
+                    facts_by_id,
                     durations,
                     aspect_ratio=resolve_video_aspect_ratio(self.sb.project),
                 ),
@@ -1057,6 +1093,7 @@ class _StoryboardBatch:
         for spec in specs:
             spec.unit_id = spec.resource_id
             spec.source = self.call.caller.source
+            spec.commit_guard = self.call.commit_guard
 
         submitted = await submit_media_generation(
             scope=self.call.scope,
@@ -1266,7 +1303,7 @@ async def _generate_selected(
         for alias in storyboard_item_aliases(item, id_field):
             items_by_id[alias] = item
 
-    builder = GenerationResultBuilder(_OPERATION, GenerationSelectionMode.EXPLICIT)
+    builder = call.result_builder(_OPERATION, GenerationSelectionMode.EXPLICIT)
     selected: list[dict[str, Any]] = []
     refused: list[UnitAdmissionTicket] = []
     seen_canonical: set[str] = set()
@@ -1357,9 +1394,15 @@ async def submit_video_generation(
     scope: ProjectScope,
     caller: CallerContext,
     services: Services,
+    *,
+    commit_guard: TaskCommitGuard | None = None,
+    preflight: GenerationBatchResult | None = None,
 ) -> ToolOutcome[GenerationToolValue]:
     return await _run_video_generation(
-        request.value, _VideoCall(scope=scope, caller=caller, services=services, preview=False)
+        request.value,
+        _VideoCall(
+            scope=scope, caller=caller, services=services, preview=False, commit_guard=commit_guard, preflight=preflight
+        ),
     )
 
 
@@ -1377,6 +1420,8 @@ async def _run_video_generation(args: GenerateVideosRequest, call: _VideoCall) -
         return await _generate_selected(call, context, log, scene_ids=scene_ids, force=args.force)
     except SpeechAdmissionError as exc:
         return _speech_admission_error(_OPERATION, exc, log)
+    except EditTimelineError:
+        raise
     except Exception as exc:
         return tool_error(_OPERATION, exc, log)
 

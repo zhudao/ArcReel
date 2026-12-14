@@ -23,7 +23,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -101,6 +101,9 @@ MigrationAdjustmentCode = Literal[
     "retired_draft_trashed",
     "source_original_preserved",
     "source_unresolved",
+    "grid_per_batch",
+    "timeline_revisions_split",
+    "timeline_range_unknown",
     "prompt_original_preserved",
     "script_plan_discarded",
     "draft_name_conflict_resolved",
@@ -151,6 +154,17 @@ class MigrationReport(BaseModel):
     """Artifacts that were not carried over: left on disk, not registered."""
     acknowledged_at: str | None = None
     """When the user dismissed the notice or confirmed the import that showed this report."""
+
+    def public_payload(self) -> dict[str, Any]:
+        """保留旧响应的 reason 字段，文件诊断原文（可能含本机路径）只留在本地报告。"""
+        payload = self.model_dump(mode="json")
+        for item in payload["skipped"]:
+            item["reason"] = (
+                "Legacy narration settings are missing"
+                if item["category"] == "legacy_audio_basis"
+                else "File could not be read"
+            )
+        return payload
 
     @property
     def item_count(self) -> int:
@@ -215,7 +229,8 @@ def migration_report_path(project_dir: Path) -> Path:
 
 
 def _utc_now() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # 新恢复的记录可能在同一秒内扩充报告，旧确认只能匹配用户看到的那一份。
+    return datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
 def _merge_adjustments(
@@ -317,6 +332,10 @@ def write_migration_report(project_dir: Path, report: MigrationReport) -> None:
     ]
     if len(kept) != len(report.skipped):
         report = report.model_copy(update={"skipped": kept})
+    _persist_report(project_dir, report)
+
+
+def _persist_report(project_dir: Path, report: MigrationReport) -> None:
     payload = json.dumps(report.model_dump(), ensure_ascii=False, indent=2).encode("utf-8")
     atomic_write_bytes(migration_report_path(project_dir), payload)
 
@@ -389,12 +408,13 @@ def acknowledge_migration_report(project_dir: Path, *, migrated_at: str | None =
     otherwise come back on the next read while the caller reports success.
     """
 
-    report = load_migration_report(project_dir)
-    if report is None or report.acknowledged_at is not None:
+    report = visible_migration_report(project_dir)
+    if report is None:
         return False
     if migrated_at is not None and report.migrated_at != migrated_at:
         return False
-    write_migration_report(project_dir, report.model_copy(update={"acknowledged_at": _utc_now()}))
+    # 报告生成时已筛过跳过项，确认时不再遍历各集脚本。
+    _persist_report(project_dir, report.model_copy(update={"acknowledged_at": _utc_now()}))
     return True
 
 

@@ -143,6 +143,11 @@ class DataRootLayout:
         return (self.projects_dir, *self.system_dirs, self.sqlite_db_path)
 
     @property
+    def render_downloads_dir(self) -> Path:
+        """已兑换的剪辑下载标记，凭证过期后回收。"""
+        return self.runtime_dir / "render-downloads"
+
+    @property
     def generation_admission_locks_dir(self) -> Path:
         """生成准入锁目录。"""
         return self.runtime_dir / "generation-admission-locks"

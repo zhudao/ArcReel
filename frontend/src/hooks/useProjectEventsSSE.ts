@@ -200,7 +200,11 @@ function keepsPendingFocus(target: WorkspaceFocusTarget, projectName: string | n
   return !projectName || target.project === projectName;
 }
 
-export function useProjectEventsSSE(projectName?: string | null): void {
+export function useProjectEventsSSE(
+  projectName?: string | null,
+  markChanges?: (changes: ProjectChange[]) => void,
+  onTerminal?: (taskIds: string[], gridReady?: ProjectChange[]) => void,
+): void {
   const { t } = useTranslation("dashboard");
   const tRef = useRef(t);
   useEffect(() => {
@@ -421,11 +425,28 @@ export function useProjectEventsSSE(projectName?: string | null): void {
         const hasUsageRecord = payload.changes.some(isUsageRecordChange);
         const refreshScope = entityChanges.length > 0 ? deriveRefreshScope(entityChanges) : null;
 
-        const groupedChanges = sortGroupedChanges(groupChangesByType(entityChanges));
+        if (taskChanges.length) onTerminal?.(taskChanges.map((change) => change.entity_id));
 
         const notifyChanges = entityChanges.length > 0 && !isCurrentWindowChange(payload.origin);
         const deliverNotifications = () => {
           if (disposed) return;
+          if (markChanges) {
+            // Worker 先广播联合图就绪。用任务回执区分按镜提交和整图重画，断线丢失终态事件也能补查。
+            const gridTask = payload.origin.kind === "worker" && payload.origin.task_id;
+            const gridReady = entityChanges.filter((c) => c.action === "grid_ready");
+            if (gridTask && onTerminal && gridReady.length) {
+              onTerminal([gridTask], gridReady);
+              const rest = entityChanges.filter((c) => c.action !== "grid_ready");
+              if (rest.length) markChanges(rest);
+              return;
+            }
+            return markChanges(entityChanges);
+          }
+          // 旧工作台仍使用分组文字。上传、换版也会触发 ready，不能当成生成完成。
+          const groupedChanges = sortGroupedChanges(groupChangesByType(entityChanges.map((change) =>
+            payload.origin.kind !== "worker" && COMPLETION_ACTIONS.has(change.action)
+              ? { ...change, action: "updated" } : change,
+          )));
           const { currentProjectData, currentScripts } = useProjectsStore.getState();
           const episodeLedger = currentProjectData?.episodes ?? [];
           for (const group of groupedChanges) {
@@ -508,6 +529,8 @@ export function useProjectEventsSSE(projectName?: string | null): void {
     };
   }, [
     clearWorkspaceNotifications,
+    markChanges,
+    onTerminal,
     invalidateEntities,
     projectName,
     pushNotification,

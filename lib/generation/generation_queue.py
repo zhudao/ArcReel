@@ -15,11 +15,13 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal
 
+import portalocker
+
 from lib.backends.backend_runtime import install_provider_job_id_store
 from lib.catalog.errors import ModelNotInCatalogError
 from lib.db import safe_session_factory
 from lib.db.base import DEFAULT_USER_ID
-from lib.db.repositories.task_repo import TaskNotCancellableError, TaskRepository
+from lib.db.repositories.task_repo import TaskCommitGuard, TaskNotCancellableError, TaskRepository
 from lib.generation.asset_admission import asset_admission_locks, asset_task_target, require_asset_idle
 from lib.generation.generation_admission import generation_admission_lock
 from lib.generation.generation_batch import (
@@ -30,13 +32,16 @@ from lib.generation.generation_batch import (
     build_generation_batch_read_model,
     validate_blocked_items,
 )
-from lib.generation.render_lane import RENDER_MEDIA_TYPE, RENDER_PROVIDER_ID
+from lib.generation.render_lane import RENDER_MEDIA_TYPE, RENDER_PROVIDER_ID, is_render_task_type
 from lib.generation.request_identity import request_input
 from lib.generation.task_terminal_events import TERMINAL_TASK_STATUSES, emit_task_terminal_events
 from lib.infra.async_thread import run_noninterruptible_async, run_sync_transaction
 from lib.project.asset_derivatives import DERIVATIVE_TASK_TYPE
+from lib.project.focus import WindowSource
+from lib.project.project_change_hints import current_origin
 from lib.project.project_manager import ProjectManager
 from lib.project.project_migration_guard import assert_project_migration_ok
+from lib.script.shot_models import image_project, shot_project
 
 if TYPE_CHECKING:
     from lib.artifacts.artifact_activation import ArtifactCurrencyResolver
@@ -74,7 +79,11 @@ def _render_request_facts(payload: dict[str, Any] | None) -> dict[str, Any]:
 
 def _media_request_facts(payload: dict[str, Any] | None) -> dict[str, Any]:
     # 剧本别名由队列键归一。未指定的可选参数与显式 null 等价。
-    return {k: v for k, v in (payload or {}).items() if k != "script_file" and v is not None and v != {}}
+    return {
+        k: v
+        for k, v in (payload or {}).items()
+        if k not in {"script_file", "_origin_window_id"} and v is not None and v != {}
+    }
 
 
 class TaskType(StrEnum):
@@ -94,6 +103,7 @@ class TaskType(StrEnum):
     VOICE_SAMPLE = "voice_sample"
     TEXT_EPISODE_PLAN = "text_episode_plan"
     TEXT_SCRIPT_WRITING = "text_script_writing"
+    RENDER_STORYBOARD_EXPORT = "render_storyboard_export"
     RENDER_FINAL_CUT = "render_final_cut"
     RENDER_JIANYING_DRAFT = "render_jianying_draft"
 
@@ -115,6 +125,7 @@ DEDUPE_FACT_EXTRACTORS: Mapping[TaskType, DedupeFactExtractor] = {
     TaskType.VOICE_SAMPLE: _media_request_facts,
     TaskType.TEXT_EPISODE_PLAN: text_task_request_facts,
     TaskType.TEXT_SCRIPT_WRITING: text_task_request_facts,
+    TaskType.RENDER_STORYBOARD_EXPORT: _render_request_facts,
     TaskType.RENDER_FINAL_CUT: _render_request_facts,
     TaskType.RENDER_JIANYING_DRAFT: _render_request_facts,
 }
@@ -378,7 +389,35 @@ def _updated_request_payload(
     identity = [model.provider_id, model.model_id, settings, basis]
     if identity == task["_request_identity"]:
         return None
-    return {**task["payload"], "_request_identity": identity}
+    payload = {**task["payload"], "_request_identity": identity}
+    if "_origin_window_id" in task:
+        payload["_origin_window_id"] = task["_origin_window_id"]
+    return payload
+
+
+def load_queued_task_project(
+    projects: ProjectManager | None,
+    project_name: str,
+    *,
+    task_type: str,
+    script_file: str | None,
+    resource_id: str | None,
+    payload: dict[str, Any] | None,
+) -> dict:
+    """入队和补算限流槽位共用镜头设置。旧任务缺少镜头定位时沿用项目设置。"""
+    from lib.project.project_manager import get_project_manager
+    from lib.script.script_editor import resolve_items
+
+    pm = projects or get_project_manager()
+    project = pm.load_project(project_name)
+    if not script_file or not resource_id or task_type not in ("storyboard", "grid", "video", "reference_video"):
+        return project
+    if task_type == "grid":
+        ids = (payload or {}).get("scene_ids")
+        return image_project(project, pm.load_script(project_name, script_file), ids) if ids else project
+    items, key, _ = resolve_items(pm.load_script(project_name, script_file))
+    item = next((entry for entry in items if entry.get(key) == resource_id), None)
+    return shot_project(project, item) if item is not None else project
 
 
 async def _derive_execution_model_for_enqueue(
@@ -386,6 +425,7 @@ async def _derive_execution_model_for_enqueue(
     project_name: str | None,
     projects: ProjectManager | None,
     has_references: bool,
+    script_file: str | None,
     session_factory: Any,
     payload: dict[str, Any] | None,
     task_type: str,
@@ -409,13 +449,20 @@ async def _derive_execution_model_for_enqueue(
     is_audio = media_type == "audio" or task_type == "tts"
     try:
         from lib.config.resolver import ConfigResolver, ProviderModel
-        from lib.project.project_manager import get_project_manager
         from lib.video_runtime.audio import AudioRuntime
         from lib.video_runtime.image_resolution import ImageRuntime
 
         project: dict | None = None
         if project_name:
-            project = await asyncio.to_thread(lambda: (projects or get_project_manager()).load_project(project_name))
+            project = await asyncio.to_thread(
+                load_queued_task_project,
+                projects,
+                project_name,
+                task_type=task_type,
+                script_file=script_file,
+                resource_id=resource_id,
+                payload=payload,
+            )
 
         resolver = ConfigResolver(session_factory)
         if is_video:
@@ -535,6 +582,30 @@ class GenerationQueue:
     async def assert_project_migration_ok(self, project_name: str) -> None:
         await asyncio.to_thread(assert_project_migration_ok, project_name, self._project_manager)
 
+    async def render_enqueue_absent(self, task_id: str) -> bool:
+        """取得原事务的锁后重新查询，不能沿用先前的空结果。"""
+        async with self._task_repo() as repo:
+            return await repo.try_lock_render_enqueue(task_id, after_flush=False) and await repo.get(task_id) is None
+
+    def _render_reference(
+        self, project_name: str, payload: dict[str, Any], task_id: str, *, action: Literal["pin", "release"]
+    ) -> None:
+        from lib.edit_timeline.store import EditTimelineStore
+        from lib.project.project_manager import get_project_manager
+
+        timeline_id, revision = payload.get("timeline_id"), payload.get("revision")
+        if not isinstance(timeline_id, str) or not isinstance(revision, int):
+            return
+        projects = self._project_manager or get_project_manager()
+        store = EditTimelineStore(projects, project_name)
+        with store.locked_timeline(timeline_id) as document:
+            history = store.revisions(document)
+            if action == "release":
+                history.release(revision, task_id)
+            else:
+                store.read_revision(document, revision)
+                history.pin(revision, task_id, guarded_enqueue=True)
+
     @asynccontextmanager
     async def _task_repo(self) -> AsyncGenerator[TaskRepository]:
         """打开一条 TaskRepository 会话，退出时把落地的任务终态发上项目事件总线。
@@ -548,6 +619,14 @@ class GenerationQueue:
         async with self._session_factory() as session:
             repo = TaskRepository(session)
             yield repo
+        # 所有终态（含取消、级联失败、重启中断）在任务事务提交后才释放引用。
+        for project, task_id, payload in repo.finished_renders:
+            try:
+                await run_noninterruptible_async(
+                    asyncio.to_thread(self._render_reference, project, payload, task_id, action="release")
+                )
+            except Exception:
+                logger.exception("无法释放渲染任务引用 task_id=%s", task_id)
         emit_task_terminal_events(repo.terminal_events)
         if repo.terminal_events:
             task_ids = tuple(
@@ -580,6 +659,7 @@ class GenerationQueue:
         batch_id: str | None = None,
         batch_unit_id: str | None = None,
         batch_unit_ids: tuple[str, ...] = (),
+        commit_guard: TaskCommitGuard | None = None,
     ) -> dict[str, Any]:
         await self.assert_project_migration_ok(project_name)
 
@@ -614,6 +694,7 @@ class GenerationQueue:
                 project_name=project_name,
                 projects=self._project_manager,
                 has_references=has_references,
+                script_file=script_file,
                 session_factory=self.session_factory,
                 payload=payload,
                 task_type=task_type,
@@ -642,6 +723,12 @@ class GenerationQueue:
                     facts.pop("prompt", None)
             return facts
 
+        # 来源只属于最初入队的任务，其他窗口复用时不参与请求比较，也不能改写它。
+        if task_type == "grid" and source == "webui":
+            origin = current_origin("webui")
+            if isinstance(origin, WindowSource) and origin.window_id:
+                payload = {**(payload or {}), "_origin_window_id": origin.window_id}
+
         requested_facts = _request_facts(payload)
 
         def _guard_deduped(existing_payload: dict[str, Any], existing_task_id: str) -> None:
@@ -663,6 +750,19 @@ class GenerationQueue:
                 parent_task_id=dependency_task_id if task_type == DERIVATIVE_TASK_TYPE else None,
             )
 
+        pinned_task: str | None = None
+
+        async def _pin_render(session, new_task_id: str) -> None:
+            nonlocal pinned_task
+            if not await TaskRepository(session).try_lock_render_enqueue(new_task_id, after_flush=True):
+                raise RuntimeError("render enqueue lock unavailable")
+            await run_sync_transaction(self._render_reference, project_name, payload or {}, new_task_id, action="pin")
+            pinned_task = new_task_id
+
+        guard = _guard_asset if asset is not None else None
+        if is_render_task_type(task_type):
+            guard = _pin_render
+
         async def _enqueue() -> dict[str, Any]:
             async with self._task_repo() as repo:
                 return await repo.enqueue(
@@ -682,14 +782,43 @@ class GenerationQueue:
                     batch_id=batch_id,
                     batch_unit_id=batch_unit_id,
                     batch_unit_ids=batch_unit_ids,
-                    new_task_guard=_guard_asset if asset is not None else None,
+                    commit_guard=commit_guard,
+                    new_task_guard=guard,
                     dedupe_guard=_guard_deduped,
                 )
 
-        if asset is not None:
+        async def _enqueue_render() -> dict[str, Any]:
+            # 新任务通过唯一键后、提交前固定修订。复用已有任务不会重复持有引用。
+            try:
+                return await _enqueue()
+            except BaseException:
+                if pinned_task is not None:
+                    try:
+                        if await self.render_enqueue_absent(pinned_task):
+                            await run_sync_transaction(
+                                self._render_reference, project_name, payload or {}, pinned_task, action="release"
+                            )
+                    except Exception:
+                        logger.warning("未能核对入队失败的渲染引用 task_id=%s", pinned_task, exc_info=True)
+                raise
+
+        if is_render_task_type(task_type):
+            result = await run_noninterruptible_async(_enqueue_render())
+        elif asset is not None:
             async with asset_admission_locks(project_name, asset):
                 await asyncio.to_thread(asset.require_host, project_name, self._project_manager)
                 result = await _enqueue()
+        elif commit_guard is not None and task_type in {"video", "reference_video"} and script_file:
+            while True:
+                try:
+                    async with generation_admission_lock(
+                        project_name=project_name, script_file=script_file, resource_id=resource_id
+                    ):
+                        result = await _enqueue()
+                    break
+                except portalocker.AlreadyLocked:
+                    # 文件写入方也可能需要业务库或镜头锁。退出会话回滚、释放镜头锁后再重试。
+                    await asyncio.sleep(0.05)
         elif task_type in {"tts", "video", "reference_video", "storyboard", "image_edit"} and script_file:
             async with generation_admission_lock(
                 project_name=project_name,

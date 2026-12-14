@@ -49,12 +49,19 @@ flowchart TB
 | 改动对象 | 入口 |
 | --- | --- |
 | 页面布局和滚动 | `components/shared/page-shell`、`components/shared/master-detail` 与 `components/layout/StudioLayout.tsx` |
-| 设置页深链和返回目标 | `frontend/src/app-routes.ts` 与 `components/shared/page-shell/return-to.ts`；项目设置仅恢复同一项目进入前的工作台位置（无匹配记录时返回当前项目首页），项目文件分页在 `components/pages/project-settings/files/`，旧的项目 `/files` 地址只做重定向 |
+| 设置页深链和返回目标 | 新工作台的项目设置挂在 `/app/studio/:project/settings?tab=`，由 `components/studio/settings/` 渲染基础、风格、模型、配音、项目记忆、文件与备份六部分，四个表单分区共用 `components/pages/project-settings/useProjectSettingsEditor.tsx` 的编辑单元；侧栏「返回工作台」回到本标签页记下的同一项目最近工作台位置。标签页存储写入失败时，返回地址仅保留在内存中，刷新项目设置后从当前项目入口返回。旧工作台的深链与返回目标见 `frontend/src/app-routes.ts` 与 `components/shared/page-shell/return-to.ts`，项目文件与回收站组件在 `components/pages/project-settings/files/`，旧的项目 `/files` 地址只做重定向 |
 | 项目刷新和配置问题 | `frontend/src/stores/projects-store.ts` 负责合并刷新，写入操作后通过 `components/canvas/shared/refreshAfterWrite.ts` 触发刷新；`frontend/src/stores/config-status-store.ts` 按设置分区提供配置问题状态。 |
+| 工作台「分镜」阶段 | `components/studio/shots/`：`episode-shots.ts` 提供当前集的镜头读模型、修订号与浏览状态（筛选、全集网格、勾选），胶片条、检查器、全集网格和查看器共用；`shot-draft.ts` 按项目、集、镜号保存单镜草稿，同镜修订冲突时保留草稿，作者采用最新版后只提交仍有差异的字段。付费按钮与批量清单共用 `generation/estimate`，提交只经 `actions/generation.ts` 入队，估价与逐项回执文案在 `components/shared/generation/generation-text.ts`。 |
 
 工作台首屏接口 `GET /api/v1/projects/{name}/workspace` 返回项目账本、逐集摘要和资产指纹。摘要采用 `currency: "registered"` 口径，按产物清单登记与文件在场统计可用产物，单独报告待重新规划的视频单元数，不返回各集脚本正文，也不做全项目产物时效比对或全项目脚本衍生引用扫描；单集脚本与资产图时效由相应详情接口按需读取。旧项目详情接口 `GET /api/v1/projects/{name}` 在过渡期保留兼容，仍返回全项目脚本正文、按生成依据逐件核验（`verified`）的摘要计数与全项目衍生引用标注；在大项目上开销显著高于 `/workspace`，新调用方应优先使用 `/workspace` 配合单集与资产按需接口。直接打开分集页时，工作台并行读取项目账本和该集的默认脚本。脚本请求携带 `X-ArcReel-Optional-Read: 1` 时，文件缺失返回 HTTP 200 和 JSON `null`；普通读取缺失文件返回 404。为避免订阅建立前的跨会话写入遗漏，首屏请求可用 `X-ArcReel-Script-Version: include` 同时获取文件标识；同时携带可选读取头且文件缺失时，标识为 `missing`。事件流请求携带 `X-ArcReel-Active-Episode` 时，首个 `snapshot.episode_script` 返回对应集号、绑定文件名和文件标识。工作台核对标识后才使用推测读取的正文。订阅迟到时，`X-ArcReel-Script-Version: only` 只查询目标文件标识。资产页可用 `asset-sheets/status?include=derivative_references` 查询衍生引用，读取不完整且未找到引用时返回 `referenced: null`。
 
+项目设置先保存故事设定，再保存画幅等其他设置。`PATCH /api/v1/projects/{name}/overview` 在同一次写入中返回完整的 `overview` 和项目的 `updated_at`。若后续刷新失败，编辑器用这个时间和工作区快照的 `project.metadata.updated_at` 判断先后，保留较新的故事设定。放弃未保存的修改时，已确认的设置仍然有效。
+
+若项目有已完成、非空且未确认的升级报告，`/workspace` 在顶层返回 `migration_report`，精简和按集读取也遵循这一约定。报告与 `project` 分开保存。确认时向 `POST /api/v1/projects/{name}/migration-report/acknowledge` 原样提交读到的 `migrated_at`。若返回 `acknowledged: false`，重新读取工作台，核对报告是否已更新或已确认。
+
 工作台每个页面实例生成独立的窗口标识，写入时通过 `X-ArcReel-Window-Id` 发送。项目 SSE 的 `changes` 事件用 `origin.kind` 区分工作台（`webui`，可带 `window_id`）、Agent（`agent`，含 `session_id`）、外部 MCP（`mcp`）和后台任务（`worker`，可带 `task_id`）。无法确定唯一来源时使用 `unknown`。每项变更可通过 `fields` 列出变化字段，通过 `target` 携带项目内的对象类型、稳定 ID 和可选版本。镜头用 `shot_id` 定位，镜号仅供显示。工作台按影响范围刷新，跳过本窗口写入的变更通知。后台更新保留当前视图和选中项，用户点击通知后才打开目标。
+
+工作台收到任务终态事件后，用 `POST /api/v1/projects/{name}/generation/batches` 查询任务关联的生成批次。请求体 `{"task_ids":["…"]}` 最多包含 200 个任务 ID。接口仅返回当前用户在该项目中的批次，包含提交状态、完成标志、逐目标统计和关联任务的成员。一个任务可对应多镜，也可以被多个批次复用。工作台按生成批次的 `batch_id` 合并通知。项目事件中的同名字段只标识一次广播。工作台提交的联合图任务在批次成员的 `task.origin_window_id` 中保留最初发起的窗口标识。复用任务不会改变这个标识。多个批次共用同一联合图任务时，工作台对该任务的每个目标只提示一次改动，各批次仍分别通知完成。发起窗口仍接收完成通知，但不显示自己的改动高亮。旧版任务没有关联批次时，工作台按项目事件中的目标提示改动。重连后，任务快照用于补查断线期间结束的任务。
 
 单集变更时，客户端通过可重复的 `episodes` 查询参数读取指定集。响应中的 `project.episodes` 仍是完整分集清单，`summary.episodes` 与 `asset_fingerprints` 仅覆盖指定集，`summary.episodes_summary` 为 `null`，客户端合并摘要行后重新统计全项目进度。冷开工作台首页时，客户端可先带 `include_episodes=false` 请求首页轻量快照，只读取项目账本、项目级资产计数与广告模式商品图指纹，跳过逐集摘要与全量媒体指纹扫描，待后台全量 `/workspace` 返回后再补齐分集摘要；`include_episodes=false` 不能与 `episodes` 同时传入（否则返回 HTTP 400）。
 
@@ -109,12 +116,22 @@ flowchart TB
 
 `lib/generation/` 负责持久化生成任务并调度执行。生成 Worker 按供应商分别限制图像、视频和音频并发。文本任务共享进程级额度，最多同时执行 16 条，每轮最多认领 4 条，其余任务保持排队并可取消。任务行在执行时记录实际解析的文本供应商。本地渲染独占一条串行车道。任务进入终态后会驱动项目状态同步更新。
 
-Web 通过项目下的 `POST generation/estimate` 估算费用，通过 `POST generation/submit` 提交。MCP 对应 `estimate_generation` 和 `submit_generation`。两端共用请求结构。用 `action` 选择设定图（`asset`）、分镜图（`storyboard`）或视频（`video`），用 `scope` 指定范围。
+Web 通过项目下的 `POST generation/estimate` 估算费用，通过 `POST generation/submit` 提交。MCP 对应 `estimate_generation` 和 `submit_generation`。用 `action` 选择设定图（`asset`）、分镜图（`storyboard`）或视频（`video`），用 `scope` 指定范围。
 
-- 单项（`single`）在 `unit_ids` 中指定一个目标。批量（`batch`）可以指定多个目标。分镜图和视频都要提供 `episode_id`。默认只补缺失，点名重做时传 `force: true`。设定图批量不点名时覆盖全项目，传 `asset_type` 只覆盖这一类。
-- 导出补片（`export`）传 `action: video` 和 `timeline_id`。服务端按片段列出 `gaps`，同一镜头只估算和提交一次。
+- 单项（`single`）在 `unit_ids` 中指定一个目标。批量（`batch`）可以指定多个目标。分镜图和视频都要提供 `episode_id`。默认只补缺失，点名重做时传 `force: true`。分镜图批量可传 `storyboard_method: "grid"` 生成联合图，审阅后再切分。设定图批量不点名时覆盖全项目，传 `asset_type` 只覆盖这一类。
+- 导出补片（`export`）用 `action: video` 和 `timeline_id` 估算。按片段列出 `gaps`，按镜头合并 `targets`。Web 提交还须传所读的 `revision` 和已确认的 `unit_ids`，只补仍缺视频的选中镜头。MCP 两项可选，省略时按最新修订和全部缺片镜头处理。提交时，剪法内已选且所有片段都已就绪的镜头，以及准入后、入队前退出补片范围的镜头，都会在 `skipped` 中返回 `unit_id` 和 `reason: "no_longer_missing"`。如果提交时读到视频过短等无法通过补片解决的缺口，回执为 `blocked`，`problem.params.clip_status` 说明片段状态。两种情况都不创建任务。
 
-估算只读，返回可执行的 `targets`、带原因的 `skipped`、按币种汇总的 `estimated_cost` 和价格未知的目标数 `unpriced_count`。合计只含已知价格。提交时重新读取当前输入和模型，无需提供报价。
+工作台通过 `GET /grids?review_episode=1` 查询第 1 集待审阅的联合图。该列表与批量估算共用产物清单，只包含已完成、尚未切分且仍可用的图片。省略参数时返回全部记录。
+
+在工作台审阅联合图时，`GET /grids/{grid_id}/preview` 返回 PNG，并在 `X-ArcReel-SHA256` 响应头中提供该图片的 SHA-256 摘要。工作台确认切分时将摘要作为 `expected_sha256` 发送到 `POST /grids/{grid_id}/split`。服务端用实际切分的图片快照核对摘要。图片内容不一致、该版已经切分、清单登记失效或本集已删除全部成员时，服务端返回 HTTP 409，保留原有分镜图和版本。省略该字段时仍切分当前联合图。
+
+估算只读，返回可执行的 `targets`（分镜图与视频标明 `kind: "new" | "redo"`）、本次新增调用分组 `calls`、带原因的 `skipped`、按币种汇总的 `estimated_cost` 和价格未知的目标数 `unpriced_count`。合计只含已知价格。联合图按脚本段落和模型分组。若有整组跳过或受阻，服务端会重新排列其余待生成镜头，直到可执行清单稳定，再按最终分组估价。工作台在批量提交时只发送已勾选且列入本次 `targets` 的镜号和对应的已确认时长。镜头可单独设置 `image_model` 或 `video_model`（参考生视频仅 `video_model`），留空继承项目设置；估算、准入与执行共用同一字段，提交时重新读取当前输入和模型，无需提供报价。
+
+修改供应商模型 ID 时，服务端先校验新 ID 能否用作镜头引用，再同步全局设置、项目设置和正式脚本。历史修订保留原 ID。改名和图片版本保存都先取得项目锁，再写入运行库。若项目同步或运行库提交失败，改名会回滚。排除故障后可用原 ID 重试。改名标识和供应商模型在运行库中一同提交。若项目日志清理失败，下次访问会核对标识，保留已提交的改名。服务端在下次改名前会先处理遗留日志。删除项目和覆盖导入与改名共用同一把锁，避免把待恢复的日志移入「已删除项目」。
+
+按集补设定图时传入 `episode_id`，只列本集脚本引用的资产。每行附引用镜号 `shots` 和依赖项 `depends_on`。可执行行附 `billing_mode`，有报价时附逐行的 `estimated_cost`。提交时保留集号，`unit_ids` 只传勾选项。服务端重新核对引用、现有图片和任务，缺少依赖时不会自动提交未勾选的任务。
+
+能确认生成图的描述有变化时，`GET asset-sheets/status`（`get_asset_sheet_status`）返回选中版本的快照、当前描述和 `keep_token`。核对后向 `POST asset-sheets/keep` 或 MCP 工具 `keep_asset_sheet`（EDIT）提交该令牌和 `unit_id`。服务端只替换生成依据中的描述，将确认后的摘要写入清单和选中版本的元数据，保留原始生成记录。若版本或描述又有变化，需重新读取并核对。
 
 参考生视频需要调整到模型支持的时长档位时，未确认的镜头列在 `skipped` 中。`request_duration_seconds` 是建议的档位秒数，该镜头的估算金额单独列出，不计入本次合计。创作者确认后，按镜号传入 `confirmed_request_durations`。整批使用同一档位时也可以传 `confirmed_request_duration_seconds`，单镜设置优先。
 
@@ -163,7 +180,17 @@ Web 通过项目下的 `POST generation/estimate` 估算费用，通过 `POST ge
 
 每集可以有多条具名时间线。1.0 的剪辑模型以各自的最新修订为写入基准。首次装配后，每条时间线独立保存片段顺序和占时，素材跟随镜头当前选中的视频版本。预览与导出共用同一份时间安排。参见 [ADR 0007](https://github.com/ArcReel/ArcReel/blob/main/docs/adr/0007-independent-timeline-revisions.md)、[ADR 0008](https://github.com/ArcReel/ArcReel/blob/main/docs/adr/0008-shared-playback-schedule.md)。
 
-`lib/final_cut/` 基于随包分发的 FFmpeg 渲染成片，`lib/jianying_draft/` 则负责构建可继续编辑的剪映草稿。渲染与导出均在本地车道中执行，产物时效取决于所用时间线修订与素材版本。参见 [ADR 0008](https://github.com/ArcReel/ArcReel/blob/main/docs/adr/0008-shared-playback-schedule.md) 与[剪映草稿导出](../guide/jianying-export.md)。
+视频和配音在生成或导入时按内容版本记录轨道与时长。重新选用缺少测量结果的版本时，系统会校验原件并重测。清理本地缓存后，已登记的受管远端视频不计入付费补片范围。时间线详情的 `clips` 以秒表示时间，`trim.basis_version` 仅记录剪入时的版本。换版不会改变入出点。片段状态 `video_short` 表示视频过短，`unit_deleted` 表示镜头已删除，`range_unknown` 表示旧片段的区间无法确认。
+
+项目内的 `GET /edit-timelines/{id}/preview-media` 可传 `revision` 指定修订，默认读取最新版。`schedule` 使用整数微秒。按 `clip_id` 区分同一镜头的不同用法，按 `content_version_id` 复用画面。预览、预演、成片与剪映草稿共用 `place_timeline` 排好的画面、定格、转场、旁白、字幕和配乐。预演和成片将各处绝对边界映射到输出帧。
+
+项目内的 `GET /edit-timelines/{id}` 和 `get_timeline(view="detail")` 支持用 `revision` 读取历史快照。编辑时，`POST /edit-timelines/{id}/edit` 和 `edit_timeline` 共用 `base_revision`、`summary`、`operations`。恢复旧版时，`POST /edit-timelines/{id}/restore` 和 `restore_timeline_revision` 同时提交当前稿的 `base_revision` 和目标 `revision`。
+
+`split` 操作的 `source_at` 从源素材开头计秒。分割保留两段的字幕改字，`insert` 独立插入的片段从原句开始。撤销失效的改字时，按 `subtitle_overrides` 里的片段、序号和原句提交 `set_subtitle`，将 `text` 设为 `null`。音乐轨的 `source_duration` 表示素材总秒数，素材缺失时为 `null`。
+
+服务在该时间线的写锁内核对基线。即使改动的是不同片段，基线过期也会整批拒绝。Web 返回 409，`diagnostic` 提供 `revision_conflict`、`latest_revision` 和最新的 `summary`。Web 保留草稿供作者核对，Agent 重读后重新规划。每条时间线保留最近 200 版，另保留迁入的历史、恢复过的来源版本和排队或执行中的渲染任务引用的修订。
+
+时间线下的 `POST storyboards/{kind}?revision=N` 导出图片包（`images`）、分镜表（`pdf`）或预演（`animatic`）。同一路径的 GET 请求按指定修订核对时效，返回文件所属的剪辑修订 `revision` 和文件版本 `version`。下载时按文件版本和所属修订核对并取快照。预演和成片共用 `lib/final_cut/` 的 FFmpeg 管线。五种导出共用本地渲染队列。参见 [ADR 0008](https://github.com/ArcReel/ArcReel/blob/main/docs/adr/0008-shared-playback-schedule.md) 与[剪映草稿导出](../guide/jianying-export.md)。
 
 Agent 可用 `inspect_images` 和 `inspect_video_units` 只读审阅选定的素材版本。视频联系表和机器检测信号供审阅参考。
 

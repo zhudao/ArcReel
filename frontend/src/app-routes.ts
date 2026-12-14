@@ -8,24 +8,58 @@ export const ROUTE_APP_STUDIO_GLASS = "/app/studio-glass";
 /** 新工作台（Studio Glass）根路由：大厅挂载位；项目工作台在其下，路径解析见 components/studio/studio-location.ts。 */
 export const ROUTE_APP_STUDIO = "/app/studio";
 
+/**
+ * 设置深链的目的地（`?section=`）。全局设置只有六页（SETTINGS_PAGES），供应商与 Agent 两页内含多个分区，
+ * 通用页内的 media-storage 保留原链接，focus=deleted-projects 定位到已删除项目；旧链接按 settingsPageOf() 落到所属页。
+ */
 export const SETTINGS_SECTIONS = [
+  "general",
+  "media-storage",
+  "appearance",
   "providers",
   "default-models",
-  "endpoints",
-  "media-storage",
   "asset-library",
+  "endpoints",
+  "market",
   "arcreel-agent",
   "mcp-servers",
   "agent-memory",
   "external-agent",
   "access-tokens",
-  "market",
   "usage",
-  "general",
-  "prompt-templates",
   "about",
 ] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
+
+export const SETTINGS_PAGES = ["general", "appearance", "providers", "agent", "usage", "about"] as const;
+export type SettingsPage = (typeof SETTINGS_PAGES)[number];
+
+const SETTINGS_SECTION_PAGE: Record<SettingsSection, SettingsPage> = {
+  general: "general",
+  "media-storage": "general",
+  appearance: "appearance",
+  providers: "providers",
+  "default-models": "providers",
+  "asset-library": "providers",
+  endpoints: "providers",
+  market: "providers",
+  "arcreel-agent": "agent",
+  "mcp-servers": "agent",
+  "agent-memory": "agent",
+  "external-agent": "agent",
+  "access-tokens": "agent",
+  usage: "usage",
+  about: "about",
+};
+
+export function settingsPageOf(section: SettingsSection): SettingsPage {
+  return SETTINGS_SECTION_PAGE[section];
+}
+
+export function parseSettingsSection(search: string): SettingsSection {
+  const value = new URLSearchParams(search).get("section");
+  return SETTINGS_SECTIONS.find((section) => section === value) ?? "general";
+}
 
 export function settingsSectionPath(section: SettingsSection, params: Record<string, string> = {}): string {
   return `${ROUTE_APP_SETTINGS}?${new URLSearchParams({ section, ...params }).toString()}`;
@@ -80,7 +114,7 @@ export const APP_TOP_LEVEL_ROUTES = [ROUTE_APP, ROUTE_APP_PROJECTS, ROUTE_APP_SE
 
 export const WORKSPACE_ROUTE_SETTINGS = "settings";
 
-export const PROJECT_SETTINGS_TABS = ["basics", "style", "models", "voice", "memory", "mcp", "files"] as const;
+export const PROJECT_SETTINGS_TABS = ["basics", "style", "models", "voice", "memory", "files"] as const;
 export type ProjectSettingsTab = (typeof PROJECT_SETTINGS_TABS)[number];
 
 const PROJECT_SETTINGS_TAB_ALIASES = new Map<string, ProjectSettingsTab>([["agent", "memory"]]);

@@ -15,6 +15,7 @@ from lib.episode.episode_target_duration import (
     MIN_EPISODE_TARGET_DURATION,
     is_valid_episode_target_duration,
 )
+from lib.project.project_migration_report import MigrationReport
 from lib.project.project_summary import (
     EpisodeProductionStatus,
     EpisodeScriptStatus,
@@ -96,7 +97,6 @@ class CreateProjectRequest(BaseModel):
     target_duration: int | None = Field(default=None, gt=0)
     brief: str | None = None
     generation_mode: Literal["storyboard", "reference_video"]
-    grid_storyboard: bool = False
     speech_rate_units_per_second: SpeechRateOverride = None
     style_template_id: str | None = None
     video_backend: str | None = None
@@ -148,7 +148,6 @@ class UpdateProjectRequest(BaseModel):
     default_duration: PatchDuration = Field(default=None, gt=0)
     episode_target_duration: PatchDuration = None
     target_duration: PatchDuration = Field(default=None, gt=0)
-    grid_storyboard: bool | None = None
     video_backend: str | None = None
     video_provider_i2v: str | None = None
     video_provider_r2v: str | None = None
@@ -203,6 +202,7 @@ class WorkspaceResponse(BaseModel):
     project: dict[str, Any]
     summary: WorkspaceSummary
     asset_fingerprints: dict[str, int]
+    migration_report: MigrationReport | None = None
 
 
 class InsertScriptItemRequest(BaseModel):
@@ -241,6 +241,8 @@ class UpdateSegmentRequest(BaseModel):
     segment_break: bool | None = None
     novel_text: str | None = None
     utterances: list[dict] | None = None
+    image_model: str | None = None
+    video_model: str | None = None
     image_prompt: str | None = None
     video_prompt: str | None = None
     note: str | None = None
@@ -249,11 +251,37 @@ class UpdateSegmentRequest(BaseModel):
     props: list[str] | None = None
 
 
+OverviewField = Literal["synopsis", "genre", "theme", "world_setting"]
+
+
 class UpdateOverviewRequest(BaseModel):
+    """故事设定的手动编辑。只提交改动的字段，并附上提交方读到的原值，过期即拒绝。"""
+
+    model_config = ConfigDict(extra="forbid")
+
     synopsis: str | None = None
     genre: str | None = None
     theme: str | None = None
     world_setting: str | None = None
+    base: dict[OverviewField, str] = Field(description="各改动字段在编辑前读到的值，未设置的字段为空字符串")
+
+    def changes(self) -> dict[OverviewField, str]:
+        values: dict[OverviewField, str | None] = {
+            "synopsis": self.synopsis,
+            "genre": self.genre,
+            "theme": self.theme,
+            "world_setting": self.world_setting,
+        }
+        return {field: value for field, value in values.items() if value is not None}
+
+    @model_validator(mode="after")
+    def check_base(self) -> UpdateOverviewRequest:
+        changes = self.changes()
+        if not changes:
+            raise ValueError("至少提交一个故事设定字段")
+        if set(changes) != set(self.base):
+            raise ValueError("base 必须恰好覆盖本次提交的字段")
+        return self
 
 
 class UpdateEpisodeRequest(BaseModel):

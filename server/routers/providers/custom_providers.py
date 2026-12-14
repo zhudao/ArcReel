@@ -25,7 +25,6 @@ from lib.backends.video_capabilities import projected_video_capabilities
 from lib.capabilities.override_schema import LEGACY_AUDIO_KEYS, OVERRIDE_KEYS, same_override_value
 from lib.catalog.model_id import has_dot_segment
 from lib.catalog.query import binding_key, find_bound_entry
-from lib.config.model_setting_keys import PROJECT_MODEL_SETTING_KEYS
 from lib.config.registry import BillingMode, endpoint_to_wire_protocol
 from lib.config.repository import mask_secret
 from lib.config.resolver import VoiceConsistency, derive_voice_consistency
@@ -70,6 +69,7 @@ from lib.db.repositories.custom_endpoint_repo import CustomEndpointRepository
 from lib.db.repositories.custom_provider_repo import CustomProviderRepository
 from lib.infra.api_errors import BadRequestError
 from lib.infra.async_thread import run_sync_transaction
+from lib.project.project_manager import ProjectManager, get_project_manager
 from lib.speech.narration_config import TTS_BACKEND_FIELD, TTS_GROUP_FIELDS
 from server.http.auth import reject_embedded_agent
 from server.http.i18n import Translator
@@ -538,26 +538,23 @@ async def _clear_global_provider_refs(
                     await svc.set_setting(tts_key, "")
 
 
-async def _rename_global_provider_refs(session: AsyncSession, provider_id: int, old_id: str, new_id: str) -> None:
+async def rename_global_model_refs(session: AsyncSession, provider_id: str, old_id: str, new_id: str) -> None:
     """模型改 ID 后，把全局 settings 里指向旧 ID 的引用改写成新 ID（含视频桶键）；不提交事务。"""
     from lib.config.service import ConfigService
 
     svc = ConfigService(session)
-    prefix = make_provider_id(provider_id)
-    old_ref, new_ref = f"{prefix}/{old_id}", f"{prefix}/{new_id}"
+    old_ref, new_ref = f"{provider_id}/{old_id}", f"{provider_id}/{new_id}"
     for key in _GLOBAL_BUCKET_REFERENCE_KEYS:
         if await svc.get_setting(key, "") == old_ref:
             await svc.set_setting(key, new_ref)
 
 
-def _mutate_all_projects(mutate: Callable[[dict], None]) -> None:
-    """对每个项目的 project.json 应用 ``mutate``；读取失败或项目不可写的跳过（非致命）。"""
-    from lib.project.project_manager import get_project_manager
-
+def _mutate_all_projects(mutate: Callable[[ProjectManager, str], object]) -> None:
+    """逐项目同步模型引用，读取失败或项目不可写时继续处理其他项目。"""
     pm = get_project_manager()
     for proj_name in pm.list_projects():
         try:
-            pm.update_project(proj_name, mutate)
+            mutate(pm, proj_name)
         except Exception:
             logger.warning("同步项目 %s 的模型引用失败，已跳过", proj_name, exc_info=True)
 
@@ -589,22 +586,8 @@ def _cleanup_project_refs(prefix: str, setting_keys: tuple[str, ...], model_ids:
             for ref in [r for r in model_settings if _hits(r)]:
                 del model_settings[ref]
 
-    _mutate_all_projects(_mutate)
-
-
-def _rename_project_refs(prefix: str, old_id: str, new_id: str) -> None:
-    """模型改 ID 后，把所有项目里指向旧 ID 的引用改写成新 ID：10 个引用键与 ``model_settings`` 的键。"""
-    old_ref, new_ref = f"{prefix}{old_id}", f"{prefix}{new_id}"
-
-    def _mutate(p: dict) -> None:
-        for key in PROJECT_MODEL_SETTING_KEYS:
-            if p.get(key) == old_ref:
-                p[key] = new_ref
-        model_settings = p.get("model_settings")
-        if isinstance(model_settings, dict) and old_ref in model_settings:
-            model_settings[new_ref] = model_settings.pop(old_ref)
-
-    _mutate_all_projects(_mutate)
+    # 保留镜头的显式选择。清空会把它改为继承项目设置（ADR 0013）。
+    _mutate_all_projects(lambda pm, name: pm.update_project(name, _mutate))
 
 
 async def cleanup_project_model_refs(provider_id: int, model_ids: set[str]) -> None:
@@ -613,12 +596,6 @@ async def cleanup_project_model_refs(provider_id: int, model_ids: set[str]) -> N
         await run_sync_transaction(
             _cleanup_project_refs, f"{make_provider_id(provider_id)}/", _PROJECT_BACKEND_KEYS, model_ids
         )
-
-
-async def rename_project_model_refs(provider_id: int, old_id: str, new_id: str) -> None:
-    """已提交的模型改 ID 之后，把项目里指向旧 ID 的引用改写成新 ID（同步文件 I/O，放到线程池）。"""
-    if old_id != new_id:
-        await run_sync_transaction(_rename_project_refs, f"{make_provider_id(provider_id)}/", old_id, new_id)
 
 
 def _check_duplicate_model_ids(models: list[ModelInput], _t: Callable[..., str]) -> None:
@@ -1019,7 +996,7 @@ async def update_custom_model(
 
     ``changes`` 只含要改的字段（见 :data:`CUSTOM_MODEL_SETTING_FIELDS`），校验规则与整表保存相同。停用时同时
     取消默认；设为默认时同时启用，并取消同一默认分组里其他模型的默认。改了模型 ID 时，全局设置里指向旧 ID 的
-    引用随之改写成新 ID；项目里的引用由调用方在提交后用 :func:`rename_project_model_refs` 改写。
+    引用随之改写成新 ID；调用方负责同步项目引用并提交。
 
     条目绑定只校验形状；是否在目录里、是否与保存后的调用端点同媒体类型，由调用方在提交前核对（见
     ``server/routers/providers/provider_models.py`` 的 ``_apply_binding``），因为同一次保存新建的条目这时还不在目录里。
@@ -1079,7 +1056,7 @@ async def update_custom_model(
         setattr(row, key, value)
     await session.flush()
     if target.model_id != old_model_id:
-        await _rename_global_provider_refs(session, provider_id, old_model_id, target.model_id)
+        await rename_global_model_refs(session, make_provider_id(provider_id), old_model_id, target.model_id)
     return row
 
 

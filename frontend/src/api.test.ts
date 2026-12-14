@@ -57,6 +57,11 @@ describe("API", () => {
     useProjectsStore.setState({ currentScripts: {} });
   });
 
+  it("登录状态必须是布尔值，字符串不能被当成已开启登录", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(mockResponse({ jsonData: { enabled: "false" } })));
+    await expect(API.getAuthStatus()).rejects.toThrow(/auth\/status/);
+  });
+
   describe("request & error envelopes", () => {
     it("returns parsed JSON and applies default JSON header", async () => {
       const fetchMock = vi.fn().mockResolvedValue(mockResponse({ jsonData: { ok: true } }));
@@ -397,7 +402,7 @@ describe("API", () => {
       expect(fetchMock.mock.calls[3][1].body).toBeUndefined();
     });
 
-    it("builds static file, global asset, stream, and Jianying draft URLs", () => {
+    it("builds static file, global asset, and stream URLs", () => {
       expect(API.getFileUrl("my project", "source/a.txt", null)).toBe("/api/v1/files/my%20project/source/a.txt");
       expect(API.getFileUrl("my project", "source/a.txt", "")).toBe("/api/v1/files/my%20project/source/a.txt");
       expect(API.getFileUrl("demo", "storyboards/E1S1.png", 1712345678901, { width: 320 })).toBe(
@@ -409,12 +414,28 @@ describe("API", () => {
       expect(API.getFileUrl("demo", "storyboards/E1S1.png", 7, {})).toBe("/api/v1/files/demo/storyboards/E1S1.png?v=7");
       expect(API.getAssistantEntriesStreamUrl("demo", "session-1")).toBe("/api/v1/projects/demo/assistant/sessions/session-1/entries/stream");
       expect(API.getAssistantEntriesStreamUrl("demo", "session-1", 7)).toBe("/api/v1/projects/demo/assistant/sessions/session-1/entries/stream?after=7");
-      expect(API.getJianyingDraftDownloadUrl("demo", "tl-1", "/Users/a/Drafts", "token", "5")).toBe(
-        "/api/v1/projects/demo/edit-timelines/tl-1/jianying-draft/download?draft_path=%2FUsers%2Fa%2FDrafts&download_token=token&jianying_version=5",
-      );
       expect(API.getGlobalAssetUrl("global_assets/character/abc.png", "123")).toBe("/api/v1/global-assets/character/abc.png?fp=123");
       expect(API.getGlobalAssetUrl(null)).toBeNull();
       expect(API.getGlobalAssetUrl("regular/path.png")).toBeNull();
+    });
+
+    it("requests and downloads the same versioned Jianying package", async () => {
+      const fetchMock = vi.fn().mockResolvedValue(mockResponse({ jsonData: { download_token: "fake", expires_in: 300 } }));
+      vi.stubGlobal("fetch", fetchMock);
+      const file = {
+        kind: "jianying_draft", version: 3, narration: "without_narration",
+        draft_path: "/example/a/Drafts & more", jianying_version: "5",
+      } as const;
+      const grant = await API.requestRenderToken("demo", "tl-1", file);
+      const base = "/api/v1/projects/demo/edit-timelines/tl-1";
+      expect(fetchMock.mock.calls[0][0]).toBe(`${base}/download/token`);
+      expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: "POST", body: JSON.stringify(file) });
+      const url = new URL(API.getRenderDownloadUrl("demo", "tl-1", file, grant.download_token), location.origin);
+      expect(url.pathname).toBe(`${base}/jianying-draft/download`);
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        version: "3", narration: "without_narration", draft_path: "/example/a/Drafts & more",
+        jianying_version: "5", download_token: "fake",
+      });
     });
 
     it("serializes reference-video unit/batch admission and preview payloads, handles 204 delete, and sends no query string on precheck/cost-estimate", async () => {

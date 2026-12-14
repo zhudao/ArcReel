@@ -4,16 +4,19 @@ import copy
 import json
 import logging
 import re
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import AbstractContextManager, ExitStack, contextmanager
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import AbstractContextManager, ExitStack, contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TypeGuard
+from uuid import uuid4
 
 from lib.artifacts.artifact_manifest import ArtifactBasisDescriptor
 from lib.artifacts.formal_write import formal_write_transaction
+from lib.config.model_setting_keys import PROJECT_MODEL_SETTING_KEYS
 from lib.episode.episode_paths import episode_script_filename
 from lib.episode.episode_sources import SOURCE_ORIGIN_FIELD, SourceOrigin
+from lib.infra.data_root_layout import PROJECT_NAME_PATTERN, is_project_dir
 from lib.infra.json_io import atomic_write_json, load_json, load_json_or_none
 from lib.infra.project_write_journal import active_journal
 from lib.infra.validation_messages import default_translate
@@ -45,6 +48,12 @@ class _Unset:
 _UNSET = _Unset()
 
 
+class ModelReferenceUpdateError(Exception):
+    def __init__(self, project_name: str) -> None:
+        super().__init__(project_name)
+        self.project_name = project_name
+
+
 class ScriptWriteConflict(Exception):
     """A formal script changed after an optimistic-concurrency baseline was captured."""
 
@@ -53,15 +62,6 @@ class ScriptWriteConflict(Exception):
         self.expected = expected
         self.actual = actual
         self.current_content = current_content
-
-
-def grid_storyboard_enabled(project: dict[str, Any]) -> bool:
-    """项目是否按宫格生产分镜图。
-
-    宫格是分镜图生视频内的分镜图生产方式：参考生视频无分镜图步骤，
-    即使残留 grid_storyboard=true 也不激活宫格分支。
-    """
-    return project.get("generation_mode") == "storyboard" and bool(project.get("grid_storyboard"))
 
 
 def find_episode(project: Mapping[str, Any], episode: int | None) -> dict[str, Any] | None:
@@ -873,6 +873,112 @@ class ProjectScriptStore(ProjectStore):
         return sorted(
             name for name in self.list_scripts(project_name) if self.canonical_script_episode(name) is not None
         )
+
+    @contextmanager
+    def _script_cascade_locks(self, project_name: str) -> Generator[list[str]]:
+        with self._locked_project_scripts(project_name) as locks:
+            yield list(locks)
+
+    @contextmanager
+    def _locked_project_scripts(self, project_name: str) -> Generator[dict[str, ExitStack]]:
+        """按文件名依次锁住正式脚本，再锁项目。取锁期间脚本集合变化时重试。"""
+        project_dir = self.get_project_path(project_name)
+        assert_project_dir_schema_compatible(project_dir, project_name=project_name)
+        while True:
+            with ExitStack() as stack:
+                locks: dict[str, ExitStack] = {}
+                for filename in self._canonical_episode_scripts(project_name):
+                    locks[filename] = stack.enter_context(ExitStack())
+                    locks[filename].enter_context(self._script_lock(project_name, filename))
+                stack.enter_context(self._project_lock(project_name))
+                if list(locks) == self._canonical_episode_scripts(project_name):
+                    yield locks
+                    return
+
+    @contextmanager
+    def rename_model_references(self, old_ref: str, new_ref: str) -> Generator[str]:
+        """同步模型设置和正式稿。所有已扫描项目保持写锁，改动可回滚，直到供应商模型提交。"""
+        try:
+            roots = sorted(self.projects_dir.iterdir())
+        except FileNotFoundError:
+            roots = []
+        token = uuid4().hex
+        with ExitStack() as projects:
+            for root in roots:
+                try:
+                    if is_project_dir(root):
+                        projects.enter_context(self._rename_project_model_references(root.name, old_ref, new_ref))
+                        journal = active_journal(root)
+                        if journal and journal.started:
+                            journal.prepare_model_rename(token)
+                    elif PROJECT_NAME_PATTERN.fullmatch(root.name):
+                        # is_file 遇到权限错误也返回 False，不能把不可读的项目当作不存在。
+                        with suppress(FileNotFoundError, NotADirectoryError):
+                            (root / self.PROJECT_FILE).stat()
+                except Exception as exc:
+                    raise ModelReferenceUpdateError(root.name) from exc
+            yield token
+
+    @contextmanager
+    def _rename_project_model_references(self, project_name: str, old_ref: str, new_ref: str) -> Generator[None]:
+        """每集只新增一次修订，历史快照保留原选择。"""
+        root = self.get_project_path(project_name)
+        changed: list[str] = []
+        with self._locked_project_scripts(project_name) as locks, ExitStack() as rollback:
+            if not locks:
+                # glob 会吞掉权限错误，改名前确认确实能枚举脚本目录。
+                with suppress(FileNotFoundError):
+                    next((root / "scripts").iterdir(), None)
+            for filename, script_lock in locks.items():
+                script, _ = self._read_script_unlocked(project_name, filename)
+                items, _, _ = resolve_items(script)
+                matches = [
+                    (item, field)
+                    for item in items
+                    if isinstance(item, dict)
+                    for field in ("image_model", "video_model")
+                    if item.get(field) == old_ref
+                ]
+                if not matches:
+                    # 正式稿与设置落盘都要取项目锁。只有改过的分集需要继续持有分集锁，
+                    # 防止并发编辑读到尚可回滚的改名结果。
+                    script_lock.close()
+                    continue
+                before = copy.deepcopy(script)
+                for item, field in matches:
+                    item[field] = new_ref
+                if active_journal(root) is None:
+                    store = RevisionStore(root, "script", str(script["episode"]))
+                    paths = store.append_rollback_paths(script_revision(before))
+                    rollback.enter_context(formal_write_transaction(root / "scripts" / filename, *paths))
+                self._write_script_unlocked(
+                    project_name, script, filename, sync_project=False, before=before, emit_change=False
+                )
+                changed.append(f"scripts/{filename}")
+
+            project = self._read_project_raw_unlocked(project_name)
+            updates: dict[str, Any] = {
+                key: new_ref for key in PROJECT_MODEL_SETTING_KEYS if project.get(key) == old_ref
+            }
+            settings = project.get("model_settings")
+            if isinstance(settings, dict) and old_ref in settings:
+                renamed = settings.copy()
+                renamed[new_ref] = renamed.pop(old_ref)
+                updates["model_settings"] = renamed
+            if updates:
+                self._apply_project_mutation_unlocked(project_name, project, lambda data: data.update(updates))
+                project_file = self._get_project_file_path(project_name)
+                if active_journal(root) is None:
+                    rollback.enter_context(formal_write_transaction(project_file))
+                atomic_write_json(project_file, project)
+                changed.append(self.PROJECT_FILE)
+
+            yield
+            if journal := active_journal(root):
+                journal.externally_committed = True
+
+        if changed:
+            emit_project_change_hint(project_name, changed_paths=changed)
 
     def update_character_sheet(self, project_name: str, script_filename: str, name: str, sheet_path: str) -> dict:
         """更新角色资产图路径"""

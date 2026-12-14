@@ -33,7 +33,7 @@ from lib.infra.api_errors import (
 from lib.infra.logging_utils import redact_diagnostic_text
 from server.agent_runtime.driver import ApprovalResolution, CapabilityUnsupportedError, EngineAccountMismatchError
 from server.agent_runtime.failure_observation import build_startup_failure_observation
-from server.agent_runtime.models import SessionMeta
+from server.agent_runtime.models import ActiveSession, SessionMeta
 from server.agent_runtime.service import (
     AssistantService,
     InterruptSettleTimeoutError,
@@ -54,7 +54,7 @@ from server.agent_runtime.session_manager import (
     SessionTranscriptTransferError,
     UnrecordedMessageError,
 )
-from server.http.auth import reject_embedded_agent
+from server.http.auth import CurrentUser, reject_embedded_agent
 from server.http.i18n import Translator, get_locale
 from server.routers.agent.agent_config import raise_unsupported_agent_effort
 
@@ -164,6 +164,7 @@ class ImageRequest(BaseModel):
 
 
 class SendRequest(ImageRequest):
+    episode_id: int | None = Field(default=None, gt=0)
     content: str = ""
     session_id: str | None = None
     client_key: str | None = Field(default=None, max_length=128)
@@ -224,6 +225,8 @@ async def send_message(
             "locale": get_locale(request),
             "client_key": req.client_key,
         }
+        if req.episode_id is not None:
+            kwargs["episode_id"] = req.episode_id
         if "source_kind" in req.model_fields_set:
             kwargs["source_kind_provided"] = True
             kwargs["source_kind"] = req.source_kind
@@ -505,6 +508,14 @@ async def list_sessions(
         project_name=project_name, status=status, limit=limit, offset=offset
     )
     return {"sessions": [s.model_dump(mode="json") for s in sessions]}
+
+
+global_router = APIRouter(dependencies=[Depends(reject_embedded_agent)])
+
+
+@global_router.get("/agent/sessions/active")
+async def list_active_sessions(current_user: CurrentUser) -> dict[str, list[ActiveSession]]:
+    return {"sessions": await get_assistant_service().list_active_sessions(current_user.id)}
 
 
 @router.get("/sessions/{session_id}")

@@ -82,6 +82,18 @@ async function openShotNotification(shotId: string) {
 }
 
 describe("工作台定位", () => {
+  it("查看筛选外的镜头再返回，恢复原筛选；已删除的镜头不改变位置", async () => {
+    const router = renderWorkbench("episodes/1/shots?shot=E1S3");
+    fireEvent.change(screen.getByTestId("shot-filter-query"), { target: { value: "E1S3" } });
+    fireEvent.click(await openShotNotification("E1S1"));
+    expect(screen.getByRole("button", { name: "E1S1", pressed: true })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "返回原处" }));
+    expect(screen.getByTestId("shot-filter-query")).toHaveValue("E1S3");
+    act(() => useAppStore.getState().clearWorkspaceNotifications());
+    fireEvent.click(await openShotNotification("E1S999"));
+    expect(router.history.at(-1)).toMatch(/shot=E1S3$/);
+  });
+
   it("普通选中和收到通知不滚动，显式查看已选镜头仍滚到该卡片且不重复入栈", async () => {
     const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
     const router = renderWorkbench("episodes/1/shots");
@@ -129,42 +141,40 @@ describe("工作台定位", () => {
     expect(scroll).not.toHaveBeenCalled();
   });
 
-  it("返回点与当前地址相同时，返回也取消待定位的镜头并只恢复列表位置", async () => {
+  it("返回点与当前地址相同时，返回也取消待定位的镜头并只恢复胶片条位置", async () => {
     const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
     const router = renderWorkbench("episodes/1/shots?shot=E1S3");
-    screen.getByTestId("studio-shot-list").scrollTop = 320;
+    screen.getByTestId("shot-strip-scroll").scrollLeft = 320;
     act(() => useStudioStore.getState().pushReturnPoint(router.history[0]));
     const { currentScripts } = useProjectsStore.getState();
     act(() => useProjectsStore.setState({ currentScripts: {} }));
     fireEvent.click(await openShotNotification("E1S3"));
     fireEvent.click(screen.getByRole("button", { name: "返回原处" }));
     act(() => useProjectsStore.setState({ currentScripts }));
-    expect(screen.getByTestId("studio-shot-list").scrollTop).toBe(320);
+    expect(screen.getByTestId("shot-strip-scroll").scrollLeft).toBe(320);
     expect(scroll).not.toHaveBeenCalled();
   });
 
-  it("返回时脚本尚未加载，新通知的镜头定位优先于原列表滚动位置", async () => {
+  it("返回时脚本尚未加载，新通知的镜头定位优先于原胶片条滚动位置", async () => {
     const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
     const router = renderWorkbench("episodes/1/shots");
-    const list = screen.getByTestId("studio-shot-list");
-    list.scrollTop = 320;
+    screen.getByTestId("shot-strip-scroll").scrollLeft = 320;
     act(() => useStudioStore.getState().pushReturnPoint(router.history[0]));
     const { currentScripts } = useProjectsStore.getState();
     act(() => useProjectsStore.setState({ currentScripts: {} }));
-    list.scrollTop = 0;
     fireEvent.click(screen.getByRole("button", { name: "返回原处" }));
     fireEvent.click(await openShotNotification("E1S3"));
     act(() => useProjectsStore.setState({ currentScripts }));
     expect(scroll.mock.contexts).toEqual([screen.getByRole("button", { name: /^E1S3/, pressed: true })]);
-    expect(list.scrollTop).toBe(0);
+    expect(screen.getByTestId("shot-strip-scroll").scrollLeft).toBe(0);
   });
 
   it("点击通知跨集定位，返回后等原集脚本就绪再恢复选中镜头和滚动", async () => {
     const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
     const router = renderWorkbench("episodes/1/shots");
     fireEvent.click(screen.getByRole("button", { name: /^E1S3/ }));
-    const list = screen.getByTestId("studio-shot-list");
-    list.scrollTop = 320;
+    const list = screen.getByTestId("shot-strip-scroll");
+    list.scrollLeft = 320;
     act(() => {
       useAppStore.getState().pushNotification("查看第 2 集", "info", { target: { kind: "episode", episode_id: 2 } });
     });
@@ -175,14 +185,14 @@ describe("工作台定位", () => {
 
     const { currentScripts } = useProjectsStore.getState();
     act(() => useProjectsStore.setState({ currentScripts: {} }));
-    list.scrollTop = 0;
+    list.scrollLeft = 0;
     fireEvent.click(screen.getByRole("button", { name: "返回原处" }));
     expect(screen.getByTestId("studio-stage")).toHaveTextContent("正在加载本集脚本");
-    expect(screen.getByTestId("studio-shot-list").scrollTop).toBe(0);
+    expect(screen.queryByTestId("shot-strip-scroll")).not.toBeInTheDocument();
 
     act(() => useProjectsStore.setState({ currentScripts }));
     expect(screen.getByRole("button", { name: /^E1S3/, pressed: true })).toBeInTheDocument();
-    expect(screen.getByTestId("studio-shot-list").scrollTop).toBe(320);
+    expect(screen.getByTestId("shot-strip-scroll").scrollLeft).toBe(320);
     expect(scroll).not.toHaveBeenCalled();
   });
 
@@ -190,7 +200,6 @@ describe("工作台定位", () => {
     const router = renderWorkbench("?asset=" + encodeURIComponent("character:爱丽丝/礼服%20蓝"));
     expect(router.history.at(-1)).toContain("/episodes/1/assets?");
     expect(screen.getByRole("button", { name: "爱丽丝", pressed: true })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "打开检查器" }));
     expect(screen.getByTestId("studio-inspector")).toHaveTextContent("爱丽丝/礼服%20蓝");
   });
 

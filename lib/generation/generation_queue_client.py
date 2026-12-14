@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from lib.db.base import DEFAULT_USER_ID
+from lib.db.repositories.task_repo import TaskCommitGuard
+from lib.edit_timeline.errors import EditTimelineError
 from lib.generation.asset_admission import AssetResourceBusy
 from lib.generation.generation_batch import (
     GenerationBatchBlockedItem,
@@ -27,13 +29,17 @@ from lib.generation.generation_queue import (
     get_generation_queue,
     read_queue_poll_interval,
 )
-from lib.generation.generation_result import GenerationAction, GenerationProblem, enqueue_problem
+from lib.generation.generation_result import GenerationAction, GenerationProblem, GenerationSkippedItem, enqueue_problem
 from lib.i18n import _ as translate_default
 from lib.project.asset_derivatives import DERIVATIVE_TASK_TYPE
 from lib.project.asset_types import ASSET_SPECS
 from lib.project.resource_paths import CHARACTER_DERIVATIVE_RESOURCE_TYPE, resource_id_segments
 
 logger = logging.getLogger(__name__)
+
+
+class TargetNoLongerMissing(Exception):
+    """提交前缺口已消失，缩小本次批次范围。"""
 
 
 class WorkerOfflineError(RuntimeError):
@@ -211,6 +217,7 @@ async def enqueue_task_only(
     batch_unit_id: str | None = None,
     batch_unit_ids: tuple[str, ...] = (),
     advisory_provider_id: str | None = None,
+    commit_guard: TaskCommitGuard | None = None,
     require_worker: bool = True,
     queue: GenerationQueue | None = None,
 ) -> dict[str, Any]:
@@ -239,6 +246,7 @@ async def enqueue_task_only(
         batch_unit_id=batch_unit_id,
         batch_unit_ids=batch_unit_ids,
         provider_id=advisory_provider_id,
+        commit_guard=commit_guard,
     )
 
 
@@ -347,6 +355,7 @@ class TaskSpec:
     unit_id: str | None = None
     batch_unit_ids: tuple[str, ...] = ()
     advisory_provider_id: str | None = None
+    commit_guard: TaskCommitGuard | None = None
 
     @classmethod
     def from_request(
@@ -431,6 +440,7 @@ class BatchTaskResult:
     task: dict[str, Any] | None = None
     enqueue_interrupted: bool = False
     enqueue_problem: GenerationProblem | None = None
+    batch_unit_ids: tuple[str, ...] = ()
 
 
 def _task_result_from_finished(task: dict[str, Any], resource_id: str, task_id: str) -> BatchTaskResult:
@@ -509,6 +519,7 @@ async def _enqueue_sequentially(
                     task_id="",
                     status="failed",
                     error=f"dependency {spec.dependency_resource_id} failed to enqueue",
+                    batch_unit_ids=spec.batch_unit_ids,
                 )
             )
             failed_resource_ids.add(spec.resource_id)
@@ -527,6 +538,7 @@ async def _enqueue_sequentially(
                 script_file=spec.script_file,
                 source=spec.source,
                 advisory_provider_id=spec.advisory_provider_id,
+                commit_guard=spec.commit_guard,
                 require_worker=require_worker,
                 dependency_task_id=dep_task_id,
                 dependency_group=spec.dependency_group,
@@ -540,6 +552,9 @@ async def _enqueue_sequentially(
                 ),
                 queue=queue,
             )
+        except TargetNoLongerMissing:
+            failures.append(BatchTaskResult(resource_id=spec.resource_id, task_id="", status="skipped"))
+            continue
         except ActiveTaskRequestConflict as exc:
             non_busy_error = True
             code = "generation_active_task_conflict"
@@ -556,6 +571,7 @@ async def _enqueue_sequentially(
                     status="failed",
                     error=problem.detail,
                     enqueue_problem=problem,
+                    batch_unit_ids=spec.batch_unit_ids,
                 )
             )
             failed_resource_ids.add(spec.resource_id)
@@ -574,11 +590,15 @@ async def _enqueue_sequentially(
                         detail=detail,
                         action=GenerationAction.WAIT_FOR_TASK,
                     ),
+                    batch_unit_ids=spec.batch_unit_ids,
                 )
             )
             failed_resource_ids.add(spec.resource_id)
             continue
         except Exception as exc:
+            # 首项冲突可撤销空批次；已有回执时保留已提交项，余项按中断处理。
+            if isinstance(exc, EditTimelineError) and not enqueued:
+                raise
             non_busy_error = True
             failures.append(
                 BatchTaskResult(
@@ -587,6 +607,7 @@ async def _enqueue_sequentially(
                     status="failed",
                     error=str(exc),
                     enqueue_interrupted=stop_on_failure,
+                    batch_unit_ids=spec.batch_unit_ids,
                 )
             )
             failed_resource_ids.add(spec.resource_id)
@@ -598,6 +619,7 @@ async def _enqueue_sequentially(
                         status="failed",
                         error=f"batch enqueue stopped at '{spec.resource_id}'; this target was never queued",
                         enqueue_interrupted=True,
+                        batch_unit_ids=pending.batch_unit_ids,
                     )
                     for pending in specs[index + 1 :]
                 )
@@ -655,16 +677,27 @@ async def save_generation_batch_enqueue_problems(
     failures: list[BatchTaskResult],
     user_id: str,
 ) -> None:
-    enqueue_problems = {
-        failure.resource_id: failure.enqueue_problem or enqueue_problem(None, interrupted=True)
-        for failure in failures
-        if failure.enqueue_problem is not None or failure.enqueue_interrupted
-    }
-    if enqueue_problems:
+    enqueue_problems: dict[str, GenerationProblem] = {}
+    for failure in failures:
+        if failure.enqueue_problem is not None or failure.enqueue_interrupted:
+            problem = failure.enqueue_problem or enqueue_problem(None, interrupted=True)
+            for unit_id in dict.fromkeys((failure.resource_id, *failure.batch_unit_ids)):
+                enqueue_problems[unit_id] = problem
+    removed = {failure.resource_id for failure in failures if failure.status == "skipped"}
+    if enqueue_problems or removed:
+        remaining = []
+        skipped = list(requested.skipped)
+        for item in requested.requested:
+            if item.unit_id in removed:
+                skipped.append(GenerationSkippedItem(unit_id=item.unit_id, reason="no_longer_missing"))
+            else:
+                remaining.append(item)
         await queue.save_generation_batch_snapshot(
             project_name=project_name,
             batch_id=batch_id,
-            requested=requested.model_copy(update={"enqueue_problems": enqueue_problems}),
+            requested=requested.model_copy(
+                update={"enqueue_problems": enqueue_problems, "requested": remaining, "skipped": skipped}
+            ),
             user_id=user_id,
         )
 

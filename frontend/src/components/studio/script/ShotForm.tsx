@@ -10,7 +10,7 @@ import type { Utterance } from "@/types";
 import { useStudio } from "../studio-context";
 import { shapes, shotAssetFields, type Kind, type Shot } from "./content";
 
-interface Props {
+interface DurationProps {
   kind: Kind;
   value: Shot;
   patch: (fields: Shot) => void;
@@ -18,16 +18,21 @@ interface Props {
   firstPart: boolean;
 }
 
-export function ShotForm({ kind, value, patch, split, firstPart }: Props) {
+interface Props extends DurationProps {
+  /** 分镜检查器把时长放在底部固定区，正文里不再重复。 */
+  duration?: boolean;
+}
+
+/** 时长与适配入口：按该镜实际生效的视频模型给出吸附档位，台词超时给出延长，未配模型不拦改稿。 */
+export function ShotDuration({ kind, value, patch, split, firstPart }: DurationProps) {
   const { t } = useTranslation("dashboard");
   const { location } = useStudio();
-  const { id, body, cast } = shapes[kind];
-  const lines = value.utterances ?? [];
-  const setLines = (utterances: Utterance[]) => patch({ utterances });
-  const updateLine = (index: number, next: Utterance) =>
-    setLines(lines.map((line, i) => (index === i ? next : line)));
+  const { id } = shapes[kind];
+  const referenceInspector = kind === "video_units" && location.stage === "shots";
   const caps = useModelCapabilities({
     projectName: location.project,
+    videoBackend: value.video_model ?? null,
+    enabled: !referenceInspector,
     usesReferenceImages: kind === "video_units",
     // 拆镜时只有沿用原镜号的第一段保留尾帧。
     usesEndFrame: firstPart && Boolean(value.end_frame_image),
@@ -56,6 +61,48 @@ export function ShotForm({ kind, value, patch, split, firstPart }: Props) {
       controller.abort();
     };
   }, [id, kind, location.project, value]);
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="flex items-center gap-2">
+          {t("script_seconds")}
+          <Input
+            className="w-24"
+            type="number"
+            value={duration ?? ""}
+            onChange={(e) => patch({ duration_seconds: e.target.value === "" ? null : Number(e.target.value) })}
+          />
+        </label>
+        {estimate > (duration ?? 0) && (
+          <Button variant="secondary" size="sm" onClick={() => patch({ duration_seconds: estimate })}>
+            {t(duration ? "script_extend" : "script_estimate", { count: estimate })}
+          </Button>
+        )}
+        {nearest && (
+          <Button variant="secondary" size="sm" onClick={() => patch({ duration_seconds: nearest })}>
+            {t("script_snap", { count: nearest })}
+          </Button>
+        )}
+        {split && (
+          <Button variant="outline" size="sm" onClick={split}>
+            {t("script_split")}
+          </Button>
+        )}
+      </div>
+      <p className="text-xs text-muted-foreground">
+        {t(nearest ? "script_range" : estimate > (duration ?? Infinity) ? "script_overflow" : "script_rhythm")}
+      </p>
+    </div>
+  );
+}
+
+export function ShotForm({ kind, value, patch, split, firstPart, duration = true }: Props) {
+  const { t } = useTranslation("dashboard");
+  const { body, cast } = shapes[kind];
+  const lines = value.utterances ?? [];
+  const setLines = (utterances: Utterance[]) => patch({ utterances });
+  const updateLine = (index: number, next: Utterance) =>
+    setLines(lines.map((line, i) => (index === i ? next : line)));
   return (
     <div className="@container space-y-4 text-sm">
       <label className="grid gap-1.5 font-medium">
@@ -115,52 +162,14 @@ export function ShotForm({ kind, value, patch, split, firstPart }: Props) {
           </div>
         </div>
       )}
-      <div className="flex flex-wrap items-center gap-2">
-        <label className="flex items-center gap-2">
-          {t("script_seconds")}
-          <Input
-            className="w-24"
-            type="number"
-            value={duration ?? ""}
-            onChange={(e) => patch({ duration_seconds: e.target.value === "" ? null : Number(e.target.value) })}
-          />
-        </label>
-        {estimate > (duration ?? 0) && (
-          <Button variant="secondary" size="sm" onClick={() => patch({ duration_seconds: estimate })}>
-            {t(duration ? "script_extend" : "script_estimate", { count: estimate })}
-          </Button>
-        )}
-        {nearest && (
-          <Button variant="secondary" size="sm" onClick={() => patch({ duration_seconds: nearest })}>
-            {t("script_snap", { count: nearest })}
-          </Button>
-        )}
-        {split && (
-          <Button variant="outline" size="sm" onClick={split}>
-            {t("script_split")}
-          </Button>
-        )}
-      </div>
-      <p className="text-xs text-muted-foreground">
-        {t(nearest ? "script_range" : estimate > (duration ?? Infinity) ? "script_overflow" : "script_rhythm")}
-      </p>
+      {duration && <ShotDuration kind={kind} value={value} patch={patch} split={split} firstPart={firstPart} />}
       {cast && (
         <div className="grid gap-3 @sm:grid-cols-2">
           {shotAssetFields(kind).map(({ key: field, label }) => (
             <label key={field} className="grid min-w-0 gap-1">
               {t(label)}
-              <Input
-                defaultValue={(value[field] as string[] | undefined)?.join(", ") ?? ""}
-                placeholder={t("script_names")}
-                onChange={(e) =>
-                  patch({
-                    [field]: e.target.value
-                      .split(/[,，、]/)
-                      .map((s) => s.trim())
-                      .filter(Boolean),
-                  })
-                }
-              />
+              <NamesInput names={(value[field] as string[] | undefined) ?? []} placeholder={t("script_names")}
+                onChange={(names) => patch({ [field]: names })} />
             </label>
           ))}
         </div>
@@ -179,11 +188,41 @@ export function ShotForm({ kind, value, patch, split, firstPart }: Props) {
         </label>
       )}
       {kind !== "segments" && (
-        <label className="grid gap-1">
-          {t("script_excerpt")}
-          <Textarea value={value.source_text ?? ""} onChange={(e) => patch({ source_text: e.target.value })} />
-        </label>
+        <ShotExcerpt value={value} patch={patch} />
       )}
     </div>
+  );
+}
+
+export function ShotExcerpt({ value, patch }: Pick<Props, "value" | "patch">) {
+  const { t } = useTranslation("dashboard");
+  return (
+    <label className="grid gap-1 text-sm">
+      {t("script_excerpt")}
+      <Textarea value={value.source_text ?? ""} onChange={(e) => patch({ source_text: e.target.value })} />
+    </label>
+  );
+}
+
+const parseNames = (text: string) => text.split(/[,，、]/).map((name) => name.trim()).filter(Boolean);
+
+/**
+ * 逗号分隔的名称输入。本地保留作者敲的原文（逗号、空格、输入法组合中的字符），
+ * 外部值变化（换镜、放弃、采用最新版、刷新）且与原文解析结果不一致时才改写，不整表重挂、不丢焦点。
+ */
+function NamesInput({ names, placeholder, onChange }: { names: string[]; placeholder: string; onChange: (names: string[]) => void }) {
+  const joined = names.join(", ");
+  const [text, setText] = useState(joined);
+  const [seen, setSeen] = useState(joined);
+  if (joined !== seen) {
+    setSeen(joined);
+    if (parseNames(text).join("\n") !== names.join("\n")) setText(joined);
+  }
+  return (
+    <Input value={text} placeholder={placeholder}
+      onChange={(event) => {
+        setText(event.target.value);
+        onChange(parseNames(event.target.value));
+      }} />
   );
 }

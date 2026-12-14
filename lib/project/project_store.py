@@ -13,7 +13,7 @@ import threading
 import time
 import unicodedata
 from collections.abc import AsyncGenerator, Callable, Generator, Mapping, Sequence
-from contextlib import ExitStack, asynccontextmanager, contextmanager
+from contextlib import AbstractAsyncContextManager, ExitStack, asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, ClassVar, Literal, Self
@@ -527,6 +527,10 @@ class ProjectStore(AgentProfileSync):
         if changed:
             emit_project_change_hint(project_name, changed_paths=[self.PROJECT_FILE])
 
+    def model_rename_lock(self) -> AbstractAsyncContextManager[None]:
+        """串行化模型改名和现有项目移出，保证下次改名前能恢复所有待清理的项目日志。"""
+        return self.async_file_lock(self.layout.runtime_dir / "model-rename")
+
     @asynccontextmanager
     async def async_file_lock(
         self,
@@ -566,7 +570,7 @@ class ProjectStore(AgentProfileSync):
                 handle.close()
 
     @contextmanager
-    def file_lock(self, path: Path):
+    def file_lock(self, path: Path, *, blocking: bool = True):
         """通过隐藏 lock file 获取任意文件的排他锁，公开供跨模块共享同一把互斥。
 
         lock 文件命名为 `.{basename}.lock`（以 `.` 开头），位于该文件所在目录，
@@ -577,6 +581,14 @@ class ProjectStore(AgentProfileSync):
         """
         path.parent.mkdir(parents=True, exist_ok=True)
         lock_path = path.parent / f".{path.name}.lock"
+        if not blocking:
+            with lock_path.open("a+b") as handle:
+                portalocker.lock(handle, portalocker.LOCK_EX | portalocker.LOCK_NB)
+                try:
+                    yield
+                finally:
+                    portalocker.unlock(handle)
+            return
         lock_path.touch(exist_ok=True)
         with portalocker.Lock(lock_path, flags=portalocker.LOCK_EX):
             yield
@@ -974,12 +986,6 @@ class ProjectStore(AgentProfileSync):
         generation_mode = project.setdefault("generation_mode", _DEFAULT_GENERATION_MODE)
         if not isinstance(generation_mode, str) or generation_mode not in VALID_GENERATION_MODES:
             raise ValueError(f"generation_mode 值无效: {generation_mode!r}，必须是 {sorted(VALID_GENERATION_MODES)}")
-        grid_storyboard = project.setdefault("grid_storyboard", False)
-        if not isinstance(grid_storyboard, bool):
-            raise ValueError(f"grid_storyboard 必须是布尔值，当前为 {grid_storyboard!r}")
-        if resolved_mode == "ad" and grid_storyboard:
-            raise ValueError("广告/短片项目不支持宫格分镜（grid_storyboard）")
-
         from lib.artifacts.version_manager import VersionManager
 
         versions = VersionManager(self.get_project_path(project_name))
@@ -1064,7 +1070,7 @@ class ProjectStore(AgentProfileSync):
 
         return "\n\n".join(contents)
 
-    async def generate_overview(self, project_name: str, *, initial: bool = False) -> dict:
+    async def generate_overview(self, project_name: str) -> dict:
         """生成故事设定，返回提交时实际保存的设定。
 
         首次导入时优先保留已有设定。若尚无设定且模型输入已变化，
@@ -1111,11 +1117,10 @@ class ProjectStore(AgentProfileSync):
         overview_dict["generated_at"] = datetime.now(UTC).isoformat()
 
         def _mutate(project: dict) -> None:
-            if initial:
-                if project.get("overview"):
-                    return
-                if inputs(project) != baseline:
-                    raise OverviewInputsChangedError
+            if project.get("overview"):
+                return
+            if inputs(project) != baseline:
+                raise OverviewInputsChangedError
             project["overview"] = overview_dict
             if target_language is None and project_source_language(project) is None:
                 project["source_language"] = overview_dict["language"]

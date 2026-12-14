@@ -141,6 +141,7 @@ async def test_mcp_hosts_publish_the_same_risks(remote_projects, remote_server) 
         "write_script",
         "redo_script",
         "create_timeline",
+        "copy_timeline",
         "retry_project_migration",
     } <= embedded.keys()
     assert "付费生成" in embedded["write_script"].description
@@ -599,8 +600,9 @@ def test_batch_risk_includes_deletions_regardless_of_position() -> None:
 
     timeline = {"timeline": "tl-1", "summary": "调整片段", "base_revision": 1}
     move = {"op": "move", "clip": "c1", "after": None}
+    split = {"op": "split", "clip": "c1", "source_at": 1.5}
     delete = {"op": "delete_bgm", "clip": "b1"}
-    assert tool_risk("edit_timeline", {**timeline, "operations": [move]}) is ToolRisk.EDIT
+    assert tool_risk("edit_timeline", {**timeline, "operations": [move, split]}) is ToolRisk.EDIT
     for operations in ([delete, move], [move, delete]):
         assert tool_risk("edit_timeline", {**timeline, "operations": operations}) is ToolRisk.DESTRUCTIVE
     assert tool_risk("edit_timeline") is ToolRisk.DESTRUCTIVE

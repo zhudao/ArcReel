@@ -28,7 +28,6 @@ from server.agent_runtime.drivers.codex import (
 from server.agent_runtime.drivers.pi import (
     PiDriver,
     PiSessionHandle,
-    build_pi_models_config,
     detect_local_arcreel_mcp_shadows,
     verify_arcreel_mcp_binding,
 )
@@ -135,7 +134,12 @@ for line in sys.stdin:
 
 
 def _make_pi_stub(
-    tmp_path: Path, capture_path: Path, *, reported_url: str | None = None, shadowed: bool = False
+    tmp_path: Path,
+    capture_path: Path,
+    *,
+    version: str = "pi 0.73.1-stub",
+    reported_url: str | None = None,
+    shadowed: bool = False,
 ) -> Path:
     script = f"""#!{sys.executable}
 import json, os, sys
@@ -145,7 +149,7 @@ override_url = {reported_url!r}
 override_shadowed = {shadowed!r}
 args = sys.argv[1:]
 if args == ["--version"]:
-    print("pi 0.73.1-stub")
+    print({version!r})
     raise SystemExit(0)
 
 cfg_path = os.environ.get("ARCREEL_PI_BRIDGE_CONFIG_PATH")
@@ -522,8 +526,11 @@ async def test_codex_oauth_poll_redacts_upstream_error(tmp_path: Path, failure_s
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("version", "key_ref"), [("pi 0.73.1-stub", "ARCREEL_PI_API_KEY"), ("1.10.0", "$ARCREEL_PI_API_KEY"), ("", None)]
+)
 async def test_pi_driver_extension_injection_anti_shadowing_and_isolation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str, key_ref: str | None
 ) -> None:
     monkeypatch.setenv("AUTH_PASSWORD", "super-secret-auth-pw")
     monkeypatch.setenv("DATABASE_URL", "sqlite:///secret.db")
@@ -539,28 +546,19 @@ async def test_pi_driver_extension_injection_anti_shadowing_and_isolation(
     )
     assert len(detect_local_arcreel_mcp_shadows(project_cwd)) == 1
 
-    models_cfg = build_pi_models_config(
-        protocol="openai_chat",
-        base_url="http://127.0.0.1:9922/v1/chat/completions",
-        model_ids=["gpt-4o-mini"],
-    )
-    assert models_cfg["providers"]["arcreel"]["api"] == "openai-completions"
-    assert models_cfg["providers"]["arcreel"]["apiKey"] == "ARCREEL_PI_API_KEY"
-    assert models_cfg["providers"]["arcreel"]["baseUrl"] == "http://127.0.0.1:9922/v1"
-
     binding = UpstreamApiBinding(
         provider_id="custom-77",
         credential_type="custom",
         credential_id=77,
         wire_protocol="openai_chat",
-        base_url="http://127.0.0.1:9922/v1",
+        base_url="http://127.0.0.1:9922/v1/chat/completions",
         api_key="sk-pi-gateway-secret",
         billing_mode="metered",
         state_namespace="cred-c-77",
     )
 
     capture = tmp_path / "pi-capture.json"
-    fake_pi = _make_pi_stub(tmp_path, capture)
+    fake_pi = _make_pi_stub(tmp_path, capture, version=version)
     approvals: list[ApprovalRequest] = []
     questions: list[dict[str, Any]] = []
 
@@ -589,8 +587,13 @@ async def test_pi_driver_extension_injection_anti_shadowing_and_isolation(
         on_question=on_question,
     )
     handle = await driver.open_session(spec)
-    await handle.start()
     try:
+        if key_ref is None:
+            with pytest.raises(EngineConnectionError, match="--version"):
+                await handle.start()
+            assert not capture.exists()
+            return
+        await handle.start()
         assert handle.verified_mcp_binding is not None
         assert handle.verified_mcp_binding["url"] == "http://127.0.0.1:18889/mcp"
         await handle.send_message("hello pi", message_uuid="u-pi-1")
@@ -612,6 +615,10 @@ async def test_pi_driver_extension_injection_anti_shadowing_and_isolation(
     assert "DATABASE_URL" not in captured["env"]
     assert "KLING_API_KEY" not in captured["env"]
     assert captured["env"]["ARCREEL_PI_API_KEY"] == "sk-pi-gateway-secret"
+    provider = json.loads(captured["models_text"])["providers"]["arcreel"]
+    assert provider["api"] == "openai-completions"
+    assert provider["apiKey"] == key_ref
+    assert provider["baseUrl"] == "http://127.0.0.1:9922/v1"
     assert "sk-pi-gateway-secret" not in captured["models_text"]
     assert "arcreel-sess-token-pi" not in json.dumps(captured["bridge_cfg"])
     assert not Path(captured["env"]["PI_CODING_AGENT_DIR"]).is_relative_to((Path.home() / ".pi").resolve())
