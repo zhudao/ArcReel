@@ -2,9 +2,8 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { useTranslation } from "react-i18next";
 import { API } from "@/api";
 import { ApiRequestError } from "@/api/errors";
-import { refreshAfterWrite } from "@/components/canvas/shared/refreshAfterWrite";
+import { refreshAfterWrite } from "@/actions/refreshAfterWrite";
 import { useConfirmLeave, useLeaveGuard } from "@/components/shared/edit-unit/LeaveGuard";
-import { isDemoProject } from "@/onboarding/demo-project";
 import { useAppStore } from "@/stores/app-store";
 import { normalizeScriptFile, useProjectsStore } from "@/stores/projects-store";
 import type {
@@ -16,7 +15,7 @@ import type {
 import { errMsg } from "@/utils/async";
 import { buildEntityRevisionKey } from "@/utils/projects/project-changes";
 import { useStudio, useStudioProject } from "../studio-context";
-import { parseStudioLocation } from "../studio-location";
+import { completeTimeline, parseStudioLocation } from "../studio-location";
 
 /**
  * 剪辑阶段唯一的编辑状态：本集时间线列表、地址选中的时间线、它的正式修订与按同一修订排好的预览安排，
@@ -77,6 +76,8 @@ export interface EditSession {
   status: "loading" | "empty" | "ready" | "error" | "missing";
   error: string | null;
   view: EditView | null;
+  /** 列表、读回与预览安排已刷新到同一修订。 */
+  settled: boolean;
   selection: EditSelection | null;
   select: (selection: EditSelection | null) => void;
   saving: boolean;
@@ -226,7 +227,7 @@ export function EditSessionProvider({ episode, children }: { episode: number; ch
   // 默认选中与失效的 ?tl= 都以替换历史的方式写回地址，导出与补片读取的就是地址里的这条。
   useEffect(() => {
     if (!timelineId || routed?.timeline_id === timelineId || creatingFrom.current === location) return;
-    go({ ...location, selection: { kind: "timeline", timeline_id: timelineId } }, { replace: true });
+    go(completeTimeline(location, timelineId), { replace: true });
   }, [go, location, routed?.timeline_id, timelineId]);
 
   const [view, setView] = useState<Loaded<EditView> | null>(null);
@@ -254,7 +255,7 @@ export function EditSessionProvider({ episode, children }: { episode: number; ch
   const loadError = listError ?? viewError;
   const error = failedRefreshKey === viewKey ? t("common:write_refresh_failed")
     : loadError ? t("edit_view_load_failed", { message: loadError }) : null;
-  const readOnly = missing || !!error || isDemoProject(project);
+  const readOnly = missing || !!error;
   const playheadTime = useRef(0);
   const playhead = useCallback(() => playheadTime.current, []);
   const setPlayhead = useCallback((time: number) => {
@@ -473,6 +474,7 @@ export function EditSessionProvider({ episode, children }: { episode: number; ch
       status,
       error,
       view: current,
+      settled,
       selection,
       select,
       saving,
@@ -498,7 +500,7 @@ export function EditSessionProvider({ episode, children }: { episode: number; ch
       typeSubtitle,
       saveSubtitle,
     }),
-    [canRedo, commit, createTimeline, current, discardDraft, draft, episode, error, exportRevision, notice, numericInput, playhead, project, readOnly, redoDraft, saveNumeric, saving, select, selection, setPlayhead, status, switchTimeline, timeline, timelines, subtitleInput, typeSubtitle, saveSubtitle, reload],
+    [canRedo, commit, createTimeline, current, discardDraft, draft, episode, error, exportRevision, notice, numericInput, playhead, project, readOnly, redoDraft, saveNumeric, saving, select, selection, setPlayhead, settled, status, switchTimeline, timeline, timelines, subtitleInput, typeSubtitle, saveSubtitle, reload],
   );
   return <EditSessionContext.Provider value={value}>{children}</EditSessionContext.Provider>;
 }

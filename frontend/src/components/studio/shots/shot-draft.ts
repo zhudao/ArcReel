@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { episodesApi } from "@/api/episodes";
 import { ScriptEditCommandError } from "@/api/errors";
 import type { ScriptEditOperation } from "@/api/types";
-import { refreshAfterWrite } from "@/components/canvas/shared/refreshAfterWrite";
+import { refreshAfterWrite } from "@/actions/refreshAfterWrite";
 import i18n from "@/i18n";
 import { useAppStore } from "@/stores/app-store";
 import { errMsg } from "@/utils/async";
@@ -191,4 +191,24 @@ export async function saveShotDraft(target: ShotTarget): Promise<boolean> {
 export function splitShotDraft(target: ShotTarget, value: Shot, revision: number) {
   const draft = useShotDrafts.getState().drafts[shotDraftKey(target)] ?? { base: revision, original: value, patch: {} };
   return commit(target, draft, { op: "split", id: target.id, parts: splitShot(value, target.kind) });
+}
+
+/** Structural edits use the revision on screen and the IDs issued by the server. */
+export async function editShotOrder(
+  project: string, episode: number, file: string, revision: number, operation: ScriptEditOperation,
+) {
+  try {
+    const result = await episodesApi.editScriptBatch(project, {
+      episode, expected_script_file: file, expected_revision: revision, operations: [operation],
+    });
+    const refreshed = await refreshAfterWrite(project, i18n.t, { scope: { episodes: [episode] } });
+    return { result, refreshed };
+  } catch (error) {
+    if (error instanceof ScriptEditCommandError && error.result.problems.some((p) => p.code === "revision_conflict")) {
+      const ids = [...new Set(error.result.changes?.flatMap((row) => row.changed_ids))].join(", ");
+      useAppStore.getState().pushToast(i18n.t("dashboard:script_conflict", { number: error.result.revision, ids }), "warning");
+      await refreshAfterWrite(project, i18n.t, { scope: { episodes: [episode] } });
+    } else useAppStore.getState().pushToast(errMsg(error), "error");
+    return null;
+  }
 }

@@ -2,12 +2,21 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Router } from "wouter";
 import { memoryLocation } from "wouter/memory-location";
-import { DEMO_PROJECT_NAME } from "@/onboarding/demo-project";
+import { episodesApi } from "@/api/episodes";
+import { makeNarrationSegment } from "@/test/factories";
 import { useAppStore } from "@/stores/app-store";
 import { useProjectsStore } from "@/stores/projects-store";
 import type { EpisodeScript } from "@/types";
 import { StudioWorkbench } from "./StudioWorkbench";
 import { useStudioScrollMemory, useStudioStore } from "./studio-store";
+
+const PROJECT = "night";
+const script = {
+  episode: 1, title: "开篇", content_mode: "narration", novel: { title: "故事", chapter: "1" },
+  segments: [1, 2, 3].map((id) => makeNarrationSegment({ segment_id: `E1S${id}` })),
+} satisfies EpisodeScript;
+
+vi.mock("@/hooks/useWorkspaceProjection", () => ({ useWorkspaceProjection: () => {} }));
 
 function ShotList() {
   const ref = useStudioScrollMemory<HTMLDivElement>("shots.list");
@@ -62,7 +71,16 @@ describe("返回原处恢复滚动位置", () => {
 });
 
 function renderWorkbench(path: string) {
-  const router = memoryLocation({ path: `/app/studio/${DEMO_PROJECT_NAME}/${path}`, record: true });
+  useProjectsStore.getState().setCurrentProject(PROJECT, {
+    title: "故事", content_mode: "narration", style: "",
+    characters: { 爱丽丝: { description: "女孩" } },
+    episodes: [
+      { episode: 1, title: "开篇", script_file: "E1.json", script_status: "generated" },
+      { episode: 2, title: "后续", script_file: "", script_status: "none" },
+    ],
+  }, { "E1.json": script });
+  vi.spyOn(episodesApi, "getScript").mockResolvedValue({ script, revision: 1 });
+  const router = memoryLocation({ path: `/app/studio/${PROJECT}/${path}`, record: true });
   render(
     <Router hook={router.hook}>
       <StudioWorkbench />
@@ -84,11 +102,15 @@ async function openShotNotification(shotId: string) {
 describe("工作台定位", () => {
   it("查看筛选外的镜头再返回，恢复原筛选；已删除的镜头不改变位置", async () => {
     const router = renderWorkbench("episodes/1/shots?shot=E1S3");
+    fireEvent.click(screen.getByRole("button", { name: "筛选" }));
     fireEvent.change(screen.getByTestId("shot-filter-query"), { target: { value: "E1S3" } });
+    fireEvent.keyDown(screen.getByTestId("shot-filter-query"), { key: "Escape" });
     fireEvent.click(await openShotNotification("E1S1"));
     expect(screen.getByRole("button", { name: "E1S1", pressed: true })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "返回原处" }));
+    fireEvent.click(screen.getByRole("button", { name: "筛选" }));
     expect(screen.getByTestId("shot-filter-query")).toHaveValue("E1S3");
+    fireEvent.keyDown(screen.getByTestId("shot-filter-query"), { key: "Escape" });
     act(() => useAppStore.getState().clearWorkspaceNotifications());
     fireEvent.click(await openShotNotification("E1S999"));
     expect(router.history.at(-1)).toMatch(/shot=E1S3$/);
@@ -112,13 +134,14 @@ describe("工作台定位", () => {
     const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
     renderWorkbench("episodes/2/shots");
     act(() => useProjectsStore.setState({ currentScripts: {} }));
-    fireEvent.click(await openShotNotification("E1U9"));
-    expect(screen.getByTestId("studio-stage")).toHaveTextContent("正在加载本集脚本");
-    expect(scroll).not.toHaveBeenCalled();
-
     const currentScripts = {
       "E1.json": { episode: 1, video_units: [{ unit_id: "E1U2" }, { unit_id: "E1U9" }] } as unknown as EpisodeScript,
     };
+    vi.mocked(episodesApi.getScript).mockResolvedValue({ script: currentScripts["E1.json"], revision: 1 });
+    const action = await openShotNotification("E1U9");
+    await act(async () => fireEvent.click(action));
+    expect(await screen.findByText("正在加载本集脚本")).toBeInTheDocument();
+    expect(scroll).not.toHaveBeenCalled();
     act(() => useProjectsStore.setState({ currentScripts }));
     const shot = screen.getByRole("button", { name: /^E1U9/, pressed: true });
     expect(scroll.mock.contexts).toEqual([shot]);
@@ -132,11 +155,12 @@ describe("工作台定位", () => {
     const router = renderWorkbench("episodes/2/shots");
     const { currentScripts } = useProjectsStore.getState();
     act(() => useProjectsStore.setState({ currentScripts: {} }));
-    fireEvent.click(await openShotNotification("E1S3"));
+    const action = await openShotNotification("E1S3");
+    await act(async () => fireEvent.click(action));
     expect(screen.getByTestId("studio-stage")).toHaveTextContent("正在加载本集脚本");
     fireEvent.click(screen.getByRole("button", { name: /^第 2 集/ }));
     act(() => useProjectsStore.setState({ currentScripts }));
-    act(() => router.navigate(`/app/studio/${DEMO_PROJECT_NAME}/episodes/1/shots?shot=E1S3`));
+    act(() => router.navigate(`/app/studio/${PROJECT}/episodes/1/shots?shot=E1S3`));
     expect(screen.getByRole("button", { name: /^E1S3/, pressed: true })).toBeInTheDocument();
     expect(scroll).not.toHaveBeenCalled();
   });
@@ -148,7 +172,8 @@ describe("工作台定位", () => {
     act(() => useStudioStore.getState().pushReturnPoint(router.history[0]));
     const { currentScripts } = useProjectsStore.getState();
     act(() => useProjectsStore.setState({ currentScripts: {} }));
-    fireEvent.click(await openShotNotification("E1S3"));
+    const action = await openShotNotification("E1S3");
+    await act(async () => fireEvent.click(action));
     fireEvent.click(screen.getByRole("button", { name: "返回原处" }));
     act(() => useProjectsStore.setState({ currentScripts }));
     expect(screen.getByTestId("shot-strip-scroll").scrollLeft).toBe(320);
@@ -163,7 +188,8 @@ describe("工作台定位", () => {
     const { currentScripts } = useProjectsStore.getState();
     act(() => useProjectsStore.setState({ currentScripts: {} }));
     fireEvent.click(screen.getByRole("button", { name: "返回原处" }));
-    fireEvent.click(await openShotNotification("E1S3"));
+    const action = await openShotNotification("E1S3");
+    await act(async () => fireEvent.click(action));
     act(() => useProjectsStore.setState({ currentScripts }));
     expect(scroll.mock.contexts).toEqual([screen.getByRole("button", { name: /^E1S3/, pressed: true })]);
     expect(screen.getByTestId("shot-strip-scroll").scrollLeft).toBe(0);
@@ -196,11 +222,13 @@ describe("工作台定位", () => {
     expect(scroll).not.toHaveBeenCalled();
   });
 
-  it("项目根重定向到首集后选中角色，检查器保留造型规范键", () => {
-    const router = renderWorkbench("?asset=" + encodeURIComponent("character:爱丽丝/礼服%20蓝"));
-    expect(router.history.at(-1)).toContain("/episodes/1/assets?");
+  it("旧分集资产地址重定向到项目资产后选中角色，检查器保留造型规范键", () => {
+    const router = renderWorkbench("episodes/1/assets?asset=" + encodeURIComponent("character:爱丽丝/礼服%20蓝"));
+    expect(router.history.at(-1)).toContain("/assets?");
     expect(screen.getByRole("button", { name: "爱丽丝", pressed: true })).toBeInTheDocument();
     expect(screen.getByTestId("studio-inspector")).toHaveTextContent("爱丽丝/礼服%20蓝");
+    fireEvent.click(screen.getByRole("button", { name: "返回原处" }));
+    expect(router.history.at(-1)).toContain("/episodes/1/script");
   });
 
   it("其他集的失败不替换本集的加载状态", () => {
@@ -208,7 +236,7 @@ describe("工作台定位", () => {
     act(() => useProjectsStore.setState((state) => ({
       currentScripts: {},
       activeEpisodeScript: {
-        ...state.activeEpisodeScript, projectName: DEMO_PROJECT_NAME, episode: 2, scriptFile: null, status: "error",
+        ...state.activeEpisodeScript, projectName: PROJECT, episode: 2, scriptFile: null, status: "error",
       },
     })));
     expect(screen.getByTestId("studio-stage")).toHaveTextContent("正在加载本集脚本");
@@ -255,7 +283,7 @@ describe("工作台抽屉", () => {
   it("焦点在抽屉外时先关闭后打开的 Agent，下一次 Escape 再关闭检查器", () => {
     const router = renderWorkbench("episodes/1/shots");
     fireEvent.click(screen.getByRole("button", { name: "打开检查器" }));
-    act(() => router.navigate(`/app/studio/${DEMO_PROJECT_NAME}/episodes/1/shots?session=s1`));
+    act(() => router.navigate(`/app/studio/${PROJECT}/episodes/1/shots?session=s1`));
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByTestId("studio-agent")).not.toBeInTheDocument();
     expect(screen.getByTestId("studio-inspector")).toBeInTheDocument();
@@ -273,4 +301,17 @@ describe("工作台抽屉", () => {
     expect(screen.getByTestId("studio-agent")).toBeInTheDocument();
     expect(screen.getByTestId("studio-inspector")).toBeInTheDocument();
   });
+});
+
+it("保存栏宽偏好，切换项目保留，重置后使用阶段默认值", () => {
+  const store = useStudioStore.getState();
+  store.setColumnWidth("agent", 620);
+  store.setColumnWidth("inspector", 270);
+  store.enterProject("next");
+  expect(useStudioStore.getState()).toMatchObject({ agentWidth: 520, inspectorWidth: 270 });
+  expect(localStorage.getItem("arcreel_studio_agent_width")).toBe("520");
+  expect(localStorage.getItem("arcreel_studio_inspector_width")).toBe("270");
+  store.setColumnWidth("agent", null);
+  store.setColumnWidth("inspector", null);
+  expect(useStudioStore.getState()).toMatchObject({ agentWidth: null, inspectorWidth: null });
 });

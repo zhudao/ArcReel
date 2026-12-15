@@ -44,12 +44,12 @@ flowchart TB
 
 `server/routers/` 提供项目、任务与设置相关的 HTTP 入口。对话 SSE 用于流式返回 Agent 回复，项目事件 SSE 用于通知工作台重新拉取项目数据，并通过独立轻量 `task_progress` 事件推送长文本任务的实时等待阶段；任务查询接口与活跃任务快照提供执行进度，并支持刷新、断线重连与跨项目视图恢复展示。代理配置详见[反向代理与 HTTPS](../ops/deployment.md#reverse-proxy-and-https)。
 
-`frontend/src/components` 按页面和工作区组织界面组件，`frontend/src/stores` 维护跨界面的共享状态。任务与产物的状态统一由后端判定。具体的布局、保存与刷新规则见[前端规范](https://github.com/ArcReel/ArcReel/blob/main/docs/standards/frontend.md)。
+`frontend/src/components` 按页面和工作区组织界面组件，`frontend/src/stores` 维护跨界面的共享状态。任务与产物的状态统一由后端判定。
 
 | 改动对象 | 入口 |
 | --- | --- |
-| 页面布局和滚动 | `components/shared/page-shell`、`components/shared/master-detail` 与 `components/layout/StudioLayout.tsx` |
-| 设置页深链和返回目标 | 新工作台的项目设置挂在 `/app/studio/:project/settings?tab=`，由 `components/studio/settings/` 渲染基础、风格、模型、配音、项目记忆、文件与备份六部分，四个表单分区共用 `components/pages/project-settings/useProjectSettingsEditor.tsx` 的编辑单元；侧栏「返回工作台」回到本标签页记下的同一项目最近工作台位置。标签页存储写入失败时，返回地址仅保留在内存中，刷新项目设置后从当前项目入口返回。旧工作台的深链与返回目标见 `frontend/src/app-routes.ts` 与 `components/shared/page-shell/return-to.ts`，项目文件与回收站组件在 `components/pages/project-settings/files/`，旧的项目 `/files` 地址只做重定向 |
+| 页面布局和滚动 | `components/shared/page-shell`、`components/shared/master-detail` 与 `components/studio/StudioWorkbench.tsx` |
+| 设置页深链和返回目标 | 项目设置挂在 `/app/studio/:project/settings?tab=`，由 `components/studio/settings/` 渲染基础、风格、模型、配音、项目记忆、文件与备份六部分，四个表单分区共用 `components/pages/project-settings/useProjectSettingsEditor.tsx` 的编辑单元；侧栏「返回工作台」回到本标签页记下的同一项目最近工作台位置。标签页存储写入失败时，返回地址仅保留在内存中，刷新项目设置后从当前项目入口返回。全局设置的深链与返回目标见 `frontend/src/app-routes.ts` 与 `components/shared/page-shell/return-to.ts`，项目文件与回收站组件在 `components/pages/project-settings/files/`，旧的项目 `/files` 地址只做重定向 |
 | 项目刷新和配置问题 | `frontend/src/stores/projects-store.ts` 负责合并刷新，写入操作后通过 `components/canvas/shared/refreshAfterWrite.ts` 触发刷新；`frontend/src/stores/config-status-store.ts` 按设置分区提供配置问题状态。 |
 | 工作台「分镜」阶段 | `components/studio/shots/`：`episode-shots.ts` 提供当前集的镜头读模型、修订号与浏览状态（筛选、全集网格、勾选），胶片条、检查器、全集网格和查看器共用；`shot-draft.ts` 按项目、集、镜号保存单镜草稿，同镜修订冲突时保留草稿，作者采用最新版后只提交仍有差异的字段。付费按钮与批量清单共用 `generation/estimate`，提交只经 `actions/generation.ts` 入队，估价与逐项回执文案在 `components/shared/generation/generation-text.ts`。 |
 
@@ -67,7 +67,9 @@ flowchart TB
 
 可见条目通过 `POST /api/v1/projects/{name}/item-locations` 批量定位。请求体 `{"item_ids":["E2S01","S01"]}` 最多含 200 个 ID。响应的 `items` 按请求顺序返回。仅 `found` 返回从 1 开始的 `position`，`deleted`、`ambiguous` 和 `unloaded` 的 `position` 均为 `null`。索引尚未加载时，已存在条目也可能返回 `unloaded` 且 `position` 为 `null`；该接口只查询现有索引，重复调用不会建立索引，客户端待项目事件快照就绪后重新查询仍可见的条目。
 
-展开态的分镜列表（`ShotList`）与视频单元列表（`UnitList`）在首行直接展示完整稳定条目 ID（如 `E1S01`、`E1U1`，超长 ID 在行内安全折行），状态徽标与时长同处元数据行，便于创作者在调整顺序后仍能准确向 Agent 指认目标条目；其中分镜列表保留分镜图缩略图但移除叠在缩略图上的位置角标，视频单元列表不显示缩略图并移除行首位置角标。两处列表共用 `frontend/src/utils/episode-item.ts` 的 `matchesEpisodeItemSearch` 执行搜索：输入先去首尾空白并转小写，纯数字查询按当前顺序位置精确匹配或匹配正文，非纯数字查询匹配稳定 ID 子串或正文。详情页头、折叠索引栏、剪辑时间线轨道及跨视图条目引用仍沿用当前位置展示规则。
+从 `/` 或 `/app` 进入 `/app/studio` 大厅。项目工作台使用 `/app/studio/:project/episodes/:episode/:stage`，阶段为 `script`、`assets`、`shots` 或 `edit`。旧书签和会话链接由 `utils/app-link.ts` 转换，共用 `components/studio/studio-location.ts` 的定位规则。审片链接中，`edit?tl=…&t=…` 按整条时间线的秒数定位，`shots?shot=…&preview=video&t=…` 按单镜视频的秒数定位。
+
+旧剪辑链接指定了时间线和片段时，若 `t` 落在该片段内，就保留精确时间，否则定位到片段起点。找不到时间线或片段时，仍使用有效的 `t`。没有有效时间的旧片段链接转换时会加上 `preview=clip`，以区别于 Studio 中仅表示选中的 `tl` 和 `clip`。
 
 工作台通过 `GET /api/v1/projects/{name}/pending-items` 读取待处理清单。内嵌 Agent、只读审查会话和外部 MCP 客户端通过 `get_pending_items` 读取同一份 `pending_items`。服务端按脚本、资产、分镜、剪辑排序。每项包含所属阶段、原因、建议动作和定位目标。镜号只供显示，缺稿等分集事项的镜号为 `null`。这些建议不影响保存。
 
@@ -147,7 +149,7 @@ Web 通过项目下的 `POST generation/estimate` 估算费用，通过 `POST ge
 
 同批生成的设定图中同时存在忙碌项与空闲项时，忙碌项返回 `asset_resource_busy`，同批空闲项仍可入队。Agent 查询批次时会读到相同的忙碌原因。应用全局资产到项目时，供应商素材关联复制失败会回滚整批应用，产物清单也保留原状。
 
-任务标识用于串联执行结果与费用记录。续跑视频任务时，会依据提交时锁定的调用上下文查询原任务，避免重复提交和二次扣费。参见 [ADR 0011](https://github.com/ArcReel/ArcReel/blob/main/docs/adr/0011-generation-recovery.md) 与[供应商规范](https://github.com/ArcReel/ArcReel/blob/main/docs/standards/providers.md)。
+任务标识用于串联执行结果与费用记录。续跑视频任务时，会依据提交时锁定的调用上下文查询原任务，避免重复提交和二次扣费。参见 [ADR 0011](https://github.com/ArcReel/ArcReel/blob/main/docs/adr/0011-generation-recovery.md)。
 
 ### 供应商抽象 {#provider-abstraction}
 
@@ -168,7 +170,7 @@ Web 通过项目下的 `POST generation/estimate` 估算费用，通过 `POST ge
 
 创作者可以取消排队中的生成任务；客户端断开时在途任务继续执行。服务收到停机信号后，立即关闭新任务领取与重试下载准入，主动结束项目事件流与 Agent 会话流等活跃 SSE 连接（前端随后自动重连并同步状态，远程 MCP 流式连接随同一停机周期退出），再在停机宽限期内并行等待在途生成任务完成与常驻 Agent 会话优雅退出。
 
-在途生成任务可能因超时或进程在宽限期外终止而中断。服务停机时不主动取消超时的在途任务；重启后，仍处于运行中、已记录供应商任务号、执行检查点有效且调用通道支持续查的视频任务会自动继续轮询并取回原结果，其余中断的在途任务则标记为失败，由创作者决定是否重试。恢复实现见 `lib/generation/restart_recovery.py`，线程写入和落账的取消约束见[后端规范](https://github.com/ArcReel/ArcReel/blob/main/docs/standards/backend.md)。试生成与 Agent 会话另有各自的取消入口。参见 [ADR 0011](https://github.com/ArcReel/ArcReel/blob/main/docs/adr/0011-generation-recovery.md)。
+在途生成任务可能因超时或进程在宽限期外终止而中断。服务停机时不主动取消超时的在途任务；重启后，仍处于运行中、已记录供应商任务号、执行检查点有效且调用通道支持续查的视频任务会自动继续轮询并取回原结果，其余中断的在途任务则标记为失败，由创作者决定是否重试。恢复实现见 `lib/generation/restart_recovery.py`，线程写入和落账的取消封装见 `lib/infra/async_thread.py`。试生成与 Agent 会话另有各自的取消入口。参见 [ADR 0011](https://github.com/ArcReel/ArcReel/blob/main/docs/adr/0011-generation-recovery.md)。
 
 ### 用量和费用 {#usage-and-cost}
 
@@ -202,14 +204,14 @@ Agent 可用 `inspect_images` 和 `inspect_video_units` 只读审阅选定的素
 
 ## 扩展入口 {#related-docs}
 
-着手改动前，请先确认当前的[领域用语](https://github.com/ArcReel/ArcReel/blob/main/GLOSSARY.md)与[架构决策](https://github.com/ArcReel/ArcReel/tree/main/docs/adr)，并对照[代码规范](https://github.com/ArcReel/ArcReel/blob/main/CODING_STANDARDS.md)核对改动涉及的边界。
+着手改动前，请先确认当前的[领域用语](https://github.com/ArcReel/ArcReel/blob/main/GLOSSARY.md)与[架构决策](https://github.com/ArcReel/ArcReel/tree/main/docs/adr)。
 
 ### 添加供应商 {#extend-provider}
 
 1. 先从[供应商 API 索引](https://github.com/ArcReel/ArcReel/tree/main/docs/api-docs)定位官方协议文档与现有调用入口。
 2. 在调用端点或调用通道中实现鉴权、请求构造、结果解析与错误处理；若是异步调用，还需同步验证超时、轮询与续跑语义。
 3. 在目录数据仓库中维护官方模型、能力声明与定价信息，发版流程会自动更新随版本分发的模型目录快照。参见 [ADR 0013](https://github.com/ArcReel/ArcReel/blob/main/docs/adr/0013-catalog-and-provider-models.md)。
-4. 按照[供应商规范](https://github.com/ArcReel/ArcReel/blob/main/docs/standards/providers.md)逐项验证入口、请求、用量上报与失败路径，并同步更新面向用户的配置指引。
+4. 对照 [ADR 0011](https://github.com/ArcReel/ArcReel/blob/main/docs/adr/0011-generation-recovery.md) 与 [ADR 0015](https://github.com/ArcReel/ArcReel/blob/main/docs/adr/0015-request-capabilities.md) 验证入口、请求、用量上报与失败路径，并同步更新面向用户的配置指引。
 
 ### 添加工作流阶段 {#extend-workflow-stage}
 

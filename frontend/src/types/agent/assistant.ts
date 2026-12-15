@@ -66,7 +66,7 @@ export interface PendingApproval {
   tool_use_id?: string | null;
   created_at?: string;
   /** 付费生成审批的报价请求，与 POST generation/estimate 同形；为空时价格显示未知。 */
-  estimate_request?: GenerationEstimateRequest | null;
+  estimate_request?: (GenerationEstimateRequest & { approval_tool?: "generate_grid" }) | null;
 }
 
 export type ContextUsageSource = "sdk_context_usage" | "main_turn_fallback";
@@ -80,7 +80,7 @@ export interface ContextUsageSnapshot {
   updated_at?: string | null;
 }
 
-/** 大厅活跃胶囊：跨项目运行中或等你确认的会话，只含定位与状态。 */
+/** 大厅活跃胶囊：跨项目运行中、出错或等你确认的会话，只含定位与状态。 */
 export interface ActiveAgentSession {
   episode_id: number | null;
   id: string;

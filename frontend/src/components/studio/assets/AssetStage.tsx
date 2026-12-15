@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { episodeDisplayName } from "@/utils/episode-display";
 import { useTranslation } from "react-i18next";
 import { Library, Plus, Sparkles, X } from "lucide-react";
 import { cn } from "cn";
@@ -11,13 +12,12 @@ import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { hasActiveAssetName } from "@/components/canvas/lorebook/assetBusyGuard";
 import { markerOf, toGalleryAsset, type GalleryAssetSource } from "@/components/canvas/lorebook/gallery-model";
 import { GalleryStatusMarker } from "@/components/canvas/lorebook/GalleryStatusMarker";
-import { useAssetSheetStatus, useDerivativeReferencesByCharacter } from "@/components/canvas/lorebook/useAssetSheetStatus";
-import { CrossfadeImage } from "@/components/canvas/shared/CrossfadeImage";
-import { refreshAfterWrite } from "@/components/canvas/shared/refreshAfterWrite";
+import { useAssetSheetStatus } from "@/components/canvas/lorebook/useAssetSheetStatus";
+import { CrossfadeImage } from "@/components/studio/shared/CrossfadeImage";
+import { refreshAfterWrite } from "@/actions/refreshAfterWrite";
 import { useConfirmLeave } from "@/components/shared/edit-unit/LeaveGuard";
 import { RetainedEditUnit } from "@/components/shared/edit-unit/RetainedEditUnit";
 import { Button } from "@/components/ui/button";
-import { isDemoProject } from "@/onboarding/demo-project";
 import { useAppStore } from "@/stores/app-store";
 import { useProjectsStore } from "@/stores/projects-store";
 import { useActiveResourceIds } from "@/stores/tasks-store";
@@ -27,7 +27,7 @@ import { errMsg } from "@/utils/async";
 import { splitDerivativeReference } from "@/utils/reference-mentions";
 import { useStudio, useStudioProject } from "../studio-context";
 import { parseStudioLocation, STUDIO_ASSET_TYPES } from "../studio-location";
-import { useStudioScrollMemory } from "../studio-store";
+import { entryEpisode, useStudioScrollMemory } from "../studio-store";
 import { useReceiptAction } from "../useBatchReceipt";
 import { EpisodeSheets } from "./EpisodeSheets";
 
@@ -35,9 +35,9 @@ function assetsOf(project: ProjectData, type: AssetSheetType): Record<string, Ga
   return project[`${type}s`] ?? {};
 }
 
-function AssetGroup({ type, project, rows, selected, readOnly, isCurrent }: {
+function AssetGroup({ type, project, rows, selected, isCurrent }: {
   isCurrent: () => boolean;
-  type: AssetSheetType; project: ProjectData; rows: Map<string, AssetSheetStatusRow>; selected?: string; readOnly: boolean;
+  type: AssetSheetType; project: ProjectData; rows: Map<string, AssetSheetStatusRow>; selected?: string;
 }) {
   const { t } = useTranslation(["assets", "dashboard"]);
   const { location, go } = useStudio();
@@ -57,7 +57,7 @@ function AssetGroup({ type, project, rows, selected, readOnly, isCurrent }: {
   const importAssets = async (ids: string[]) => {
     if (submitting) return;
     const title = project.title || projectName;
-    const action = receiptAction({ ...location, selection: location.episode === null ? location.selection : null });
+    const action = receiptAction(location);
     setSubmitting(true);
     setModal(null);
     try {
@@ -102,14 +102,12 @@ function AssetGroup({ type, project, rows, selected, readOnly, isCurrent }: {
         <h3 className="min-w-0 flex-1 truncate text-base font-semibold">{title}
           <span className="ml-2 text-sm font-normal text-muted-foreground tabular-nums">{items.length}</span>
         </h3>
-        {!readOnly && <>
           {type !== "product" &&
             <Button variant="ghost" size="icon-sm" disabled={submitting} aria-label={t("from_library")} title={t("from_library")}
               onClick={() => confirmLeave(() => setModal("library"))}><Library aria-hidden /></Button>}
           <Button variant="outline" size="sm" disabled={submitting} onClick={() => confirmLeave(() => setModal("new"))}>
             <Plus aria-hidden />{t(`gallery_add.${type}`)}
           </Button>
-        </>}
       </div>
       {!items.length && <p className="border-l-2 border-border pl-3 text-sm text-muted-foreground">{t(`gallery_empty_title.${type}`)}</p>}
       <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))] gap-3">
@@ -165,10 +163,10 @@ export function AssetStage() {
     return () => { live.current = null; };
   }, [studio]);
   const project = useStudioProject();
-  const readOnly = isDemoProject(location.project);
-  const rows = useAssetSheetStatus(location.project, !!project && !readOnly, "derivative_references");
-  const references = useDerivativeReferencesByCharacter(rows);
+  const { rows } = useAssetSheetStatus(location.project, !!project, "derivative_references");
   const byId = new Map(rows.map((row) => [row.unit_id, row]));
+  const [scope, setScope] = useState<number>();
+  const episode = project?.episodes.find(e => e.episode === scope)?.episode ?? entryEpisode(location.project, project?.episodes ?? []);
   const [batch, setBatch] = useState(false);
   const confirmLeave = useConfirmLeave();
   const scroll = useStudioScrollMemory<HTMLDivElement>("assets.grid");
@@ -192,7 +190,7 @@ export function AssetStage() {
   const allowNavigation = (to: string) => {
     const url = new URL(to, window.location.href);
     const next = parseStudioLocation(url.pathname, url.search);
-    return next?.project === location.project && next.stage === "assets" && next.selection?.kind === "asset" &&
+    return next?.project === location.project && next.view === "assets" && next.selection?.kind === "asset" &&
       next.selection.asset_type === type && splitDerivativeReference(next.selection.asset_id)[0] === owner;
   };
   const types = STUDIO_ASSET_TYPES.filter((kind) => kind !== "product" || project.content_mode === "ad" || !!Object.keys(project.products ?? {}).length);
@@ -205,33 +203,36 @@ export function AssetStage() {
             <h2 className="text-lg font-semibold">{t("sheet_project")}</h2>
             {!!rows.length && <span className="text-xs text-muted-foreground tabular-nums">{t("sheet_progress", { ready: available, total: rows.length })}</span>}
           </div>
-          {!readOnly && location.episode !== null &&
-            <Button size="sm" className="h-auto min-h-7 max-w-full whitespace-normal" onClick={() => confirmLeave(() => setBatch(true))}><Sparkles aria-hidden />{t("sheet_fill")}</Button>}
+          {episode !== null && <div className="flex items-center gap-2">
+            {project.episodes.length > 1 && <select aria-label={t("dashboard:studio_episodes")} className="max-w-40 truncate rounded-lg bg-muted p-1.5 text-sm"
+              value={episode} onChange={e => setScope(Number(e.target.value))}>
+              {project.episodes.map(ep => <option key={ep.episode} value={ep.episode}>{episodeDisplayName(project.episodes, ep.episode, t)}</option>)}
+            </select>}
+            <Button size="sm" className="h-auto min-h-7 max-w-full whitespace-normal" onClick={() => confirmLeave(() => setBatch(true))}><Sparkles aria-hidden />{t("sheet_fill")}</Button></div>}
         </header>
         <div ref={scroll} className="relative min-h-0 flex-1 space-y-6 overflow-y-auto p-5">
-          {types.map((kind) => <AssetGroup key={kind} type={kind} project={project} rows={byId} readOnly={readOnly}
+          {types.map((kind) => <AssetGroup key={kind} type={kind} project={project} rows={byId}
             isCurrent={() => live.current?.location.project === location.project}
             selected={selected?.asset_type === kind ? owner : undefined} />)}
         </div>
-        {batch && location.episode !== null && <EpisodeSheets key={location.episode} project={location.project}
-          episode={location.episode} onClose={() => setBatch(false)} />}
+        {batch && episode !== null && <EpisodeSheets key={episode} project={location.project}
+          episode={episode} onClose={() => setBatch(false)} />}
       </main>
       {selected && (
         <aside data-asset={`${type}/${selected.asset_id}`} data-testid="studio-inspector" aria-label={t("dashboard:studio_inspector")}
           data-studio-drawer={overlay ? "inspector" : undefined}
           style={overlay ? { "--studio-drawer-w": `${layout.inspectorDrawerPx}px` } as CSSProperties : undefined}
           className={cn("surface-island flex min-h-0 min-w-0 flex-col overflow-hidden",
-            overlay ? "absolute inset-y-(--studio-gap) right-(--studio-gap) z-sticky w-(--studio-drawer-w) shadow-overlay" : "relative")}>
+            overlay ? "absolute inset-y-(--studio-gap) right-(--studio-gap) z-10 w-(--studio-drawer-w) shadow-overlay" : "relative")}>
           <Button variant="ghost" size="icon-sm" className="absolute top-4 right-2"
             aria-label={t("dashboard:studio_inspector_close")} onClick={close}><X aria-hidden /></Button>
           <RetainedEditUnit identity={asset ? owner : ""} value={asset} message={t("editor_asset_removed")}>
             {(shown) => shown ? (
               <AssetDetailEditor key={`${type}/${owner}`} projectName={location.project} assetType={type} asset={shown}
-                name={owner} readOnly={readOnly} onRenamed={(_, next) => select(next)}
+                name={owner} onRenamed={(_, next) => select(next)}
                 sheetStatus={byId.get(`${type}/${owner}`)}
                 generating={hasActiveAssetName(generating, owner)}
-                derivativeReferences={references.get(owner)}
-                studio={{ rows, derivative, allowNavigation, selectLook }} />
+                studio={{ byId, derivative, allowNavigation, selectLook }} />
             ) : <p className="p-5 pr-12 text-sm text-muted-foreground">{t("sheet_removed")}</p>}
           </RetainedEditUnit>
         </aside>

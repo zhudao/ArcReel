@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { AlertCircle, Brain, Film, FolderTree, Loader2, Mic, Palette, SlidersHorizontal, type LucideIcon } from "lucide-react";
 import { cn } from "cn";
 
-import { refreshAfterWrite } from "@/components/canvas/shared/refreshAfterWrite";
+import { refreshAfterWrite } from "@/actions/refreshAfterWrite";
 import { ProjectMemoryFiles } from "@/components/agent-memory/ProjectMemoryFiles";
 import { AgentProfileStatusRow } from "@/components/pages/project-settings/AgentProfileStatusRow";
 import { deriveForm, isFormTab } from "@/components/pages/project-settings/project-settings-form";
@@ -50,7 +50,6 @@ export function StudioProjectSettings() {
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
 
-  // react-doctor-disable-next-line react-doctor/no-set-state-after-await-in-effect -- await 后先检查 signal，cleanup 中 abort 作废上一轮
   useEffect(() => {
     const controller = new AbortController();
     voidCall(

@@ -1,24 +1,24 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties } from "react";
 import { Redirect, useLocation, useRouter } from "wouter";
+import { useHistoryState } from "wouter/use-browser-location";
 import { useConfirmLeave } from "@/components/shared/edit-unit/LeaveGuard";
-import { TaskFailureListener } from "@/components/layout/TaskFailureListener";
+import { useTaskFailureNotifications } from "@/hooks/useTaskFailureNotifications";
 import { NotFoundPage } from "@/components/pages/NotFoundPage";
 import { useProjectEventsSSE } from "@/hooks/useProjectEventsSSE";
 import { useTaskRefresh } from "@/hooks/useTaskRefresh";
 import { useWorkspaceProjection } from "@/hooks/useWorkspaceProjection";
 import { useAssistantSession } from "@/hooks/useAssistantSession";
-import { isDemoProject } from "@/onboarding/demo-project";
 import { useProjectsStore } from "@/stores/projects-store";
-import { useStudioGlassScope } from "@/studio-glass";
 import type { FocusTarget, ProjectData } from "@/types";
 import type { StudioLayoutInput } from "./layout/plan-layout";
+import { ColumnResize } from "./layout/ColumnResize";
 import { useStudioLayout } from "./layout/useStudioLayout";
 import { morphAgentPanel } from "./agent/panel-morph";
 import { useAgentPanelShortcut } from "./agent/useAgentPanelShortcut";
 import { useStudioSessionRoute } from "./agent/useStudioSessionRoute";
 import { StudioAgentPanel } from "./StudioAgentPanel";
-import { StudioAgentContext, StudioContext, STUDIO_STAGE_COLUMNS, type StudioContextValue } from "./studio-context";
-import { buildStudioPath, parseStudioLocation, resolveStudioFocus, type StudioLocation } from "./studio-location";
+import { StudioAgentContext, StudioContext, type StudioContextValue } from "./studio-context";
+import { buildStudioPath, parseStudioLocation, resolveStudioFocus, switchEpisode, type StudioLocation } from "./studio-location";
 import { useStudioChanges } from "./useStudioChanges";
 import { useBatchNotifications } from "./useBatchNotifications";
 import { useOpenNotification } from "./useOpenNotification";
@@ -30,15 +30,14 @@ import { StudioWorkArea } from "./StudioStage";
 function stageColumns(
   location: StudioLocation,
   aspectRatio: ProjectData["aspect_ratio"],
-): Pick<StudioLayoutInput, "inspector" | "bin" | "wideStage"> {
-  if (location.view !== "workbench" || (location.episode === null && location.stage !== "assets")) {
-    return { inspector: false, bin: false, wideStage: false };
-  }
-  const columns = STUDIO_STAGE_COLUMNS[location.stage];
+): Pick<StudioLayoutInput, "stage" | "inspectorKind" | "wideStage"> {
+  if (location.view === "source") return { stage: "source", inspectorKind: "outline", wideStage: false };
+  const stage = location.view === "workbench" ? location.stage : location.view;
+  const visible = stage === "assets" ? location.selection?.kind === "asset" : stage !== "settings" && location.episode !== null;
   return {
-    inspector: columns.inspector === "always" || (location.stage === "assets" && location.selection?.kind === "asset"),
-    bin: columns.bin,
-    wideStage: location.stage === "shots" && aspectRatio === "16:9",
+    stage,
+    inspectorKind: !visible ? "none" : stage === "script" ? "outline" : "detail",
+    wideStage: stage === "shots" && (typeof aspectRatio === "string" ? aspectRatio : aspectRatio?.video ?? aspectRatio?.storyboard) === "16:9",
   };
 }
 
@@ -75,7 +74,7 @@ export function StudioWorkbench() {
   const search = useRawSearch(router);
   const location = useMemo(() => parseStudioLocation(pathname, search), [pathname, search]);
   if (!location) return <NotFoundPage />;
-  return <StudioProject location={location} navigate={navigate} />;
+  return <StudioProject key={location.project} location={location} navigate={navigate} />;
 }
 
 function StudioProject({
@@ -83,16 +82,13 @@ function StudioProject({
   navigate,
 }: {
   location: StudioLocation;
-  navigate: (to: string, options?: { replace?: boolean }) => void;
+  navigate: ReturnType<typeof useLocation>[1];
 }) {
-  // 作用域须在 useStudioLayout 之前、同一组件内挂上：子组件的 layout effect 先于父组件执行，
-  // 放在父组件会让列宽按作用域外的 16px 根字号测量。
-  useStudioGlassScope();
   const project = location.project;
-  const live = !isDemoProject(project);
-  useWorkspaceProjection(project, location.view === "workbench" ? location.episode : null, location.episode === null);
-  useTaskRefresh(live ? project : null, live);
-  const agent = useAssistantSession(live ? project : null, { selectSession: false });
+  const missing = useWorkspaceProjection(project, location.view === "workbench" ? location.episode : null, location.episode === null);
+  useTaskRefresh(project);
+  useTaskFailureNotifications(project);
+  const agent = useAssistantSession(project, { selectSession: false });
 
   const enterProject = useStudioStore((s) => s.enterProject);
   useEffect(() => {
@@ -101,29 +97,35 @@ function StudioProject({
   }, [enterProject, project]);
 
   const projectData = useProjectsStore((s) => (s.currentProjectName === project ? s.currentProjectData : null));
-  const firstEpisode = projectData?.episodes[0]?.episode ?? null;
   const landingEpisode = useMemo(() => (projectData ? entryEpisode(project, projectData.episodes) : null), [project, projectData]);
   const href = buildStudioPath(location);
+  const appLinkId = useHistoryState<{ appLinkId?: number } | null>()?.appLinkId;
 
   const go = useCallback<StudioContextValue["go"]>(
     (next, options) => {
       const target = buildStudioPath(next);
-      if (target !== href) navigate(target, options);
+      if (target !== href) navigate(target, next.review && appLinkId !== undefined ? { ...options, state: { appLinkId } } : options);
     },
-    [href, navigate],
+    [appLinkId, href, navigate],
   );
 
   const setLastWorkbenchHref = useStudioStore((s) => s.setLastWorkbenchHref);
   useEffect(() => {
     if (location.view !== "workbench" || location.episode === null) return;
-    setLastWorkbenchHref(href);
+    // 项目记忆只恢复工作位置，不能把一次审片请求存成下次返回的自动播放。
+    setLastWorkbenchHref(buildStudioPath({ ...location, review: undefined }));
     rememberEpisode(project, location.episode);
-  }, [href, location.episode, location.view, project, setLastWorkbenchHref]);
+  }, [location, project, setLastWorkbenchHref]);
 
-  // 进入项目根：有分集时落到本机最近停留且仍存在的集，否则首集；保留待定位的项目资产与会话。替换历史，后退不会停在中间地址。
-  const rootRedirect =
-    location.view === "workbench" && location.episode === null && landingEpisode !== null
-      ? buildStudioPath({ ...location, episode: landingEpisode })
+  const legacyEpisode = location.legacyAssetEpisode;
+  useEffect(() => {
+    if (legacyEpisode) useStudioStore.getState().pushReturnPoint(buildStudioPath(switchEpisode(location, legacyEpisode)));
+  }, [legacyEpisode, location]);
+  const rootRedirect = legacyEpisode ? href
+    : projectData && ((location.view === "workbench" && location.episode === null) ||
+        (location.view === "source" && projectData.content_mode === "ad"))
+      ? buildStudioPath({ ...location, episode: landingEpisode,
+          view: landingEpisode ? "workbench" : projectData.content_mode === "ad" ? "assets" : "source" })
       : null;
 
   const returnStack = useStudioStore((s) => s.returnStack);
@@ -132,25 +134,29 @@ function StudioProject({
     if (store.pendingShotHref && store.pendingShotHref !== href) store.setPendingShotHref(null);
   }, [href]);
 
+  const confirmLeave = useConfirmLeave();
   const openFocus = useCallback(
     (target: FocusTarget, stage?: StudioLocation["stage"]) => {
-      const next = resolveStudioFocus(target, location, firstEpisode);
+      const next = resolveStudioFocus(target, location);
       if (stage && target.kind === "episode") next.stage = stage;
       const nextHref = buildStudioPath(next);
       const store = useStudioStore.getState();
       store.setPendingShotHref(target.kind === "shot" ? nextHref : null);
       if (nextHref === href) return;
-      store.pushReturnPoint(href);
-      go(next);
+      const follow = () => {
+        store.pushReturnPoint(href);
+        go(next);
+      };
+      if (target.kind === "asset") confirmLeave(follow);
+      else follow();
     },
-    [firstEpisode, go, href, location],
+    [confirmLeave, go, href, location],
   );
   const openNotification = useOpenNotification(location, openFocus);
   const markChanges = useStudioChanges(location);
-  const terminal = useBatchNotifications(live ? project : null, openNotification, markChanges);
-  useProjectEventsSSE(live ? project : null, markChanges, terminal);
+  const terminal = useBatchNotifications(project, openNotification, markChanges);
+  useProjectEventsSSE(project, markChanges, terminal);
 
-  const confirmLeave = useConfirmLeave();
   const returnToOrigin = useCallback(() => confirmLeave(() => {
     const point = useStudioStore.getState().popReturnPoint();
     if (point) navigate(point.href);
@@ -158,7 +164,7 @@ function StudioProject({
   const dismissReturn = useStudioStore((s) => s.clearReturnPoints);
 
   const sidebarPreference = useStudioStore((s) => s.sidebarPreference);
-  const assetDetail = location.stage === "assets" && location.selection?.kind === "asset";
+  const assetDetail = location.view === "assets" && location.selection?.kind === "asset";
   const drawerOpen = useStudioStore((s) => s.inspectorDrawerOpen);
   const inspectorDrawerOpen = assetDetail || drawerOpen;
   const layout = useStudioLayout({
@@ -168,7 +174,7 @@ function StudioProject({
     inspectorDrawerOpen,
   });
 
-  useStudioSessionRoute(location, go, agent, live);
+  useStudioSessionRoute(location, go, agent);
   const openSession = useCallback(
     (session: string, origin?: HTMLElement | null) => {
       const next = { ...location, session, approvalId: null };
@@ -195,6 +201,7 @@ function StudioProject({
   const value = useMemo<StudioContextValue>(
     () => ({
       location,
+      appLinkId,
       layout,
       go,
       openFocus,
@@ -205,7 +212,7 @@ function StudioProject({
       openSession,
       closeAgent,
     }),
-    [closeAgent, dismissReturn, go, layout, location, openFocus, openNotification, openSession, returnStack.length, returnToOrigin],
+    [appLinkId, closeAgent, dismissReturn, go, layout, location, openFocus, openNotification, openSession, returnStack.length, returnToOrigin],
   );
 
   const outer = [layout.sidebarPx, layout.agentPx].filter((w) => w > 0).map((w) => `${w}px`);
@@ -214,10 +221,10 @@ function StudioProject({
     "--studio-cols": [...outer, "minmax(0,1fr)"].join(" "),
   } as CSSProperties;
 
+  if (missing) return <NotFoundPage />;
   return (
     <StudioContext.Provider value={value}>
       <StudioAgentContext.Provider value={agent}>
-      {live ? <TaskFailureListener projectName={project} batchesHandled /> : null}
       {rootRedirect ? <Redirect to={rootRedirect} replace /> : null}
       <div
         data-testid="studio-shell"
@@ -234,6 +241,7 @@ function StudioProject({
       >
         <StudioSidebar />
         {layout.agent === "pref" || layout.agent === "min" ? <StudioAgentPanel /> : null}
+        {layout.agentPx > 0 && <ColumnResize column="agent" />}
         <StudioWorkArea />
         {layout.agent === "drawer" ? <StudioAgentPanel drawer /> : null}
       </div>

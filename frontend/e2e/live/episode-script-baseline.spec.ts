@@ -60,8 +60,15 @@ for (const initial of ["ready", "missing"] as const) {
       await subscribe.wait;
       await route.continue();
     });
-    await page.goto(`/app/projects/${name}/episodes/1`, { waitUntil: "domcontentloaded" });
+    const credentials = "/api/v1/providers/gemini-aistudio/credentials";
+    const fixture = await request.post(credentials, {
+      data: { name: `Script ${initial} image fixture`, api_key: "local-smoke-key" },
+    });
+    await expect(fixture).toBeOK();
+    const { id, is_active } = await fixture.json() as { id: number; is_active: boolean };
     try {
+      if (!is_active) await write(request, `${credentials}/${id}/activate`);
+      await page.goto(`/app/studio/${name}/episodes/1/shots?shot=E1S01`, { waitUntil: "domcontentloaded" });
       await Promise.all([firstRead.wait, workspaceStarted.wait]);
       if (initial === "missing") await createScript();
       await setPrompt("新提示词");
@@ -69,25 +76,26 @@ for (const initial of ["ready", "missing"] as const) {
       const loadedWorkspace = page.waitForResponse((response) => new URL(response.url()).pathname === `${project}/workspace`);
       releaseWorkspace.open();
       await loadedWorkspace;
-      await expect(page.getByRole("button", { name: /^生成分镜(?:\s|$)/ })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: /^生成分镜图(?:\s|$)/ })).toHaveCount(0);
       const opened = page.waitForResponse((response) => response.url().includes(`${project}/events/stream`));
       subscribe.open();
       await opened;
       releaseScript.open();
       await expect(page.getByRole("textbox", { name: "分镜图提示词" })).toHaveValue("新提示词");
       expect(scriptReads).toBe(2);
-      const queued = page.waitForResponse((response) => response.request().method() === "POST" && response.url().includes("/generate/storyboard/"));
-      await page.getByRole("button", { name: /^生成分镜(?:\s|$)/ }).click();
+      const queued = page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith("/generation/submit"));
+      await page.getByRole("button", { name: /^生成分镜图(?:\s|$)/ }).click();
       const submission = await queued;
-      expect(submission.request().postDataJSON()).toMatchObject({ prompt: "新提示词" });
+      expect(submission.request().postDataJSON()).toMatchObject({ action: "storyboard", episode_id: 1, unit_ids: ["E1S01"] });
       expect(submission.ok(), await submission.text()).toBe(true);
-      const { task_id } = await submission.json() as { task_id: string };
+      const { generation_batch: { members: [{ task_id }] } } = await submission.json() as { generation_batch: { members: { task_id: string }[] } };
       expect(task_id).toBeTruthy();
       await write(request, "/__playwright/release", { task_ids: [task_id], outcome: "success" });
     } finally {
       subscribe.open();
       releaseWorkspace.open();
       releaseScript.open();
+      await expect(await request.delete(`${credentials}/${id}`)).toBeOK();
     }
   });
 }

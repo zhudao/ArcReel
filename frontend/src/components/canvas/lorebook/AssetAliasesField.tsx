@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useAppStore } from "@/stores/app-store";
 import { errMsg } from "@/utils/async";
-import { refreshAfterWrite } from "@/components/canvas/shared/refreshAfterWrite";
+import { refreshAfterWrite } from "@/actions/refreshAfterWrite";
 import { useTrackWrite } from "./useAssetWrites";
 
 export type AliasAssetType = "character" | "scene" | "prop";
@@ -17,7 +17,6 @@ interface AssetAliasesFieldProps {
   name: string;
   assetType: AliasAssetType;
   aliases: string[];
-  readOnly?: boolean;
   busy?: boolean;
 }
 
@@ -32,7 +31,6 @@ export function AssetAliasesField({
   name,
   assetType,
   aliases,
-  readOnly = false,
   busy = false,
 }: AssetAliasesFieldProps) {
   const { t } = useTranslation(["assets", "common"]);
@@ -84,18 +82,6 @@ export function AssetAliasesField({
       },
     });
   };
-
-  if (readOnly) {
-    return (
-      <ul className="flex flex-wrap gap-1.5">
-        {aliases.map((alias) => (
-          <li key={alias} className="rounded-md border border-border px-2 py-0.5 text-sm">
-            {alias}
-          </li>
-        ))}
-      </ul>
-    );
-  }
 
   const locked = saving || busy;
 

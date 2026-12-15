@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { LayoutGrid, Scissors } from "lucide-react";
 import { API } from "@/api";
-import { refreshAfterWrite } from "@/components/canvas/shared/refreshAfterWrite";
+import { refreshAfterWrite } from "@/actions/refreshAfterWrite";
 import { Button } from "@/components/ui/button";
 import {
   Dialog, DialogBody, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle,
@@ -94,7 +94,7 @@ export function ShotGridSplit({ shot, shots, disabled }: { shot: ShotFacts; shot
     }
   };
   return (
-    <div data-testid="shot-grid-pending" className="mb-3 space-y-2 rounded-lg border border-border p-3 text-sm">
+    <div data-testid="shot-grid-pending" className="mb-3 space-y-2 rounded-xl bg-primary/5 p-3 text-sm">
       <p className="flex items-center gap-1.5 font-medium">
         <LayoutGrid aria-hidden className="size-4" />{t(shot.image ? "shots_grid_ready" : "shots_grid_pending")}
       </p>

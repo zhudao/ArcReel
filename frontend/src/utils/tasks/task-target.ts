@@ -1,11 +1,5 @@
 import type { TFunction } from "i18next";
-import {
-  WORKSPACE_ROUTE_CHARACTERS,
-  WORKSPACE_ROUTE_PRODUCTS,
-  WORKSPACE_ROUTE_PROPS,
-  WORKSPACE_ROUTE_SCENES,
-} from "@/app-routes";
-import type { FocusTarget, ItemLocation, ProjectData, TaskItem, WorkspaceFocusTargetInput } from "@/types";
+import type { FocusTarget, ItemLocation, ProjectData, TaskItem } from "@/types";
 import {
   episodeDisplayName,
   episodeItemLabel,
@@ -15,20 +9,6 @@ import {
   type ProjectScripts,
 } from "@/utils/episode-display";
 
-
-const ASSET_ROUTES: Record<"character" | "scene" | "prop" | "product", string> = {
-  character: `/${WORKSPACE_ROUTE_CHARACTERS}`,
-  scene: `/${WORKSPACE_ROUTE_SCENES}`,
-  prop: `/${WORKSPACE_ROUTE_PROPS}`,
-  product: `/${WORKSPACE_ROUTE_PRODUCTS}`,
-};
-
-export function assetNotificationTarget(
-  assetType: keyof typeof ASSET_ROUTES,
-  name: string,
-): WorkspaceFocusTargetInput & { route: string } {
-  return { type: assetType, id: name, route: ASSET_ROUTES[assetType], highlight_style: "flash" };
-}
 
 const FAILURE_TEXT_KEYS: Partial<
   Record<TaskItem["task_type"], { key: string; idParam: "id" | "unitId" | "episode" }>
@@ -49,6 +29,12 @@ const FAILURE_TEXT_KEYS: Partial<
 
 export function episodeNumberFromTaskResource(resourceId: string): number | null {
   const match = /^episode-(\d+)$/.exec(resourceId);
+  return match ? Number(match[1]) : null;
+}
+
+export function episodeNumberFromScriptFile(scriptFile?: string | null): number | null {
+  if (!scriptFile) return null;
+  const match = /(?:^|\/)episode[_-](\d+)(?:[^0-9]|$)/.exec(stripScriptsPrefix(scriptFile));
   return match ? Number(match[1]) : null;
 }
 
@@ -108,9 +94,9 @@ export function buildTaskTarget(
     case "video":
     case "reference_video": {
       const file = task.script_file && stripScriptsPrefix(task.script_file);
-      const episodeId = task.episode ?? (file && projectData?.episodes.find(
-        (ep) => stripScriptsPrefix(ep.script_file) === file,
-      )?.episode);
+      const episodeId = task.episode
+        ?? (file && projectData?.episodes.find((ep) => stripScriptsPrefix(ep.script_file) === file)?.episode)
+        ?? episodeNumberFromScriptFile(task.script_file);
       if (!episodeId) return null;
       // HTTP 生成或重画以整张联合图为成员，按镜提交才有独立的镜头 ID。
       return resource === "grid" && (!unitId || unitId === task.resource_id)

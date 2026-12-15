@@ -54,7 +54,7 @@ test("剪辑舞台：另一处先保存时整批留作草稿且不能导出，�
   expect(posts).toEqual([409]);
   const redo = page.getByRole("button", { name: "在最新修订上重做" });
   await expect(redo).toBeDisabled();
-  await page.getByRole("navigation", { name: "阶段" }).getByRole("button", { name: "资产" }).click();
+  await page.getByTestId("studio-sidebar").getByRole("button", { name: "项目资产" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "继续编辑" }).click();
   await page.unroute(list);
   await page.getByTestId("studio-stage").getByRole("button", { name: "重试", exact: true }).click();
@@ -115,7 +115,7 @@ test("外部删除正在改字幕的剪法后仍拦截离开，放弃输入后�
   await expect(text).toHaveValue("雨终于停了。");
   const exportButton = page.locator('[data-studio-mount="export"] button');
   await expect(exportButton).toBeDisabled();
-  await page.getByRole("navigation", { name: "阶段" }).getByRole("button", { name: "资产" }).click();
+  await page.getByTestId("studio-sidebar").getByRole("button", { name: "项目资产" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "继续编辑" }).click();
   await discard.click();
   await expect(page.getByTestId("edit-timeline-picker")).toContainText("备选");
@@ -152,7 +152,13 @@ test("剪辑舞台：助手展开时可从窄素材库打开音乐并返回", as
   const { created } = await seed(request, name);
   await page.setViewportSize({ width: 1180, height: 720 });
   await page.goto(`/app/studio/${name}/episodes/1/edit?tl=${created.timeline.id}&session=new`);
-  const music = page.getByTestId("studio-bin").getByRole("button", { name: "音乐" });
+  // 1180px 时检查器让入抽屉，回收余量后素材库恢复全宽。1280px 时检查器占列，素材库才收窄。
+  const bin = page.getByTestId("studio-bin");
+  await expect(bin).toHaveAttribute("data-state", "full");
+  await expect(bin.getByRole("button", { name: "上传 BGM" })).toBeEnabled();
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await expect(bin).toHaveAttribute("data-state", "narrow");
+  const music = bin.getByRole("button", { name: "音乐" });
   await expect(music).toBeVisible();
   await music.click();
   await expect(page.getByRole("button", { name: "上传 BGM" })).toBeEnabled();
@@ -181,12 +187,17 @@ test("字幕选择随导出缺口定位到另一个片段而失效", async ({ pa
   await expect(inspector.getByTestId("edit-clip-inspector")).toContainText("c1");
 });
 
-test("预览安排读取失败可重试，重试成功才允许导出", async ({ page, request }) => {
+test("预览安排重试成功后才允许导出，并恢复旧审片链接的片段位置", async ({ page, request }) => {
   const name = "live-edit-preview-retry";
   const { created, timeline } = await seed(request, name);
+  await post(request, `${timeline}/edit`, {
+    base_revision: created.revision, summary: "复用第一镜",
+    operations: [{ op: "insert", unit_id: "E1S01", after: "c1" }],
+  });
+  const link = `/app/projects/${name}/episodes/1?view=edit&tl=${created.timeline.id}&clip=c2`;
   const preview = `**${timeline}/preview-media?*`;
   await page.route(preview, (route) => route.fulfill({ status: 503 }));
-  await page.goto(`/app/studio/${name}/episodes/1/edit?tl=${created.timeline.id}`);
+  await page.goto(link);
   const retry = page.getByTestId("studio-stage").getByRole("button", { name: "重试", exact: true });
   await expect(retry).toBeVisible();
   const exportButton = page.locator('[data-studio-mount="export"] button');
@@ -194,6 +205,13 @@ test("预览安排读取失败可重试，重试成功才允许导出", async ({
   await page.unroute(preview);
   await retry.click();
   await expect(exportButton).toBeEnabled();
+  const clock = page.getByTestId("edit-playback-clock");
+  await expect(page.getByTestId("edit-clip-inspector")).toContainText("c2");
+  await expect(clock).toHaveText("00:01.0");
+  await page.goto(link + "&t=0");
+  await expect(clock).toHaveText("00:01.0");
+  await page.goto(link + "&t=1.5");
+  await expect(clock).toHaveText("00:01.5");
 });
 
 test("保存并离开时写入后读回失败仍留在剪辑，重试不重提", async ({ page, request }) => {
@@ -209,7 +227,7 @@ test("保存并离开时写入后读回失败仍留在剪辑，重试不重提",
   });
   const detail = `**${timeline}`;
   await page.route(detail, (route) => route.fulfill({ status: 503 }));
-  const assets = page.getByRole("navigation", { name: "阶段" }).getByRole("button", { name: "资产" });
+  const assets = page.getByTestId("studio-sidebar").getByRole("button", { name: "项目资产" });
   await assets.click();
   await page.getByRole("alertdialog").getByRole("button", { name: "保存并离开" }).click();
   const retry = page.getByTestId("studio-stage").getByRole("button", { name: "重试", exact: true });
@@ -236,7 +254,7 @@ test("定格失焦触发保存，读回失败时取消在途的阶段切换，�
   await expect(page.locator('[data-studio-mount="export"] button')).toBeEnabled();
   await page.getByTestId("studio-inspector").getByRole("spinbutton", { name: "定格" }).fill("0.5");
   await page.route(`**${timeline}`, (route) => route.fulfill({ status: 503 }));
-  const assets = page.getByRole("navigation", { name: "阶段" }).getByRole("button", { name: "资产" });
+  const assets = page.getByTestId("studio-sidebar").getByRole("button", { name: "项目资产" });
   await assets.click();
   await expect(page.getByTestId("studio-stage")).toContainText("操作已完成");
   await expect(page).toHaveURL(/\/edit\?/);
@@ -274,7 +292,7 @@ test("上传时切到资产，点击通知返回窄栏并打开音乐库一次",
   await page.goto(`/app/studio/${name}/episodes/1/edit?tl=${created.timeline.id}`);
   const bin = page.getByTestId("studio-bin");
   const music = bin.getByRole("button", { name: "音乐" });
-  const assets = page.getByRole("navigation", { name: "阶段" }).getByRole("button", { name: "资产" });
+  const assets = page.getByTestId("studio-sidebar").getByRole("button", { name: "项目资产" });
   const release = Promise.withResolvers<void>();
   await page.route(`**${project}/upload/bgm`, async (route) => {
     await release.promise;

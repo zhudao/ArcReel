@@ -17,11 +17,6 @@ export interface CharacterDerivative {
   referenced?: boolean | null;
 }
 
-export interface CharacterDerivativeStatus extends CharacterDerivative {
-  stale: boolean;
-  artifact_status?: "current" | "stale" | "missing" | "blocked";
-}
-
 export interface Character {
   description: string;
   character_sheet?: string;
@@ -135,6 +130,7 @@ export interface EpisodeMeta {
   title: string;
   script_file: string;
   hook?: string;
+  cut_from?: string;
   source_revision?: string;
   source_origin?: "own" | "none";
   source_kind?: "novel" | "screenplay";

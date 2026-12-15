@@ -8,6 +8,12 @@ sidebar_position: 2
 
 ArcReel supports multiple content sources and video generation methods. This page helps you choose the right path before starting a project and define the review criteria for each stage.
 
+ArcReel opens in the project lobby. You can skip the introduction and replay it later in **Settings → About**. Opening an existing project takes you back to the episode you last viewed on this device. Older bookmarks and review links in conversations still work, including timestamps on shots and timelines.
+
+To try one shot, create a blank narration project and choose storyboard-to-video mode. In the first episode, open the source text under **Script**, enter your text and save. Return to the script body to add the first shot manually or configure a text model and generate the script. Both paths work without an Agent.
+
+Under **Shots**, enter and save the storyboard image prompt. Choose an image model and generate the storyboard image. Under **Edit**, build a timeline from the script. With storyboard images alone you can export an image archive, a storyboard PDF and an animatic MP4 without a video model.
+
 ## 1. Two Dimensions to Choose Separately {#two-dimensions}
 
 Choose a **content mode** and a **generation route** when creating the project. The content mode determines the script structure. The route determines whether video starts from storyboard images or other references. Both choices are fixed after creation. Grids are an image-generation option within Storyboard to Video.
@@ -176,7 +182,7 @@ An ad has one episode. You can enter a brief during creation and edit it later i
 #### Recommended Workflow {#ad-flow}
 
 1. In **Script**, check the audience, selling points and call to action. Enter voiceover copy and products for each shot. For reference video, use `@[Product name]` in the shot script.
-2. In **Assets**, open a product to check its name, description and original photos. You can also select **Add product** and upload originals after creating the entry.
+2. In **Project assets**, open a product to check its name, description and original photos. You can also select **Add product** and upload originals after creating the entry.
 3. In **Storyboard**, check product fidelity. Shots that reference a product use its original photos directly for image generation, even without a product sheet.
 4. In **Edit**, review pacing and total duration.
 
@@ -288,28 +294,33 @@ Adapt these stages to your project. You can create a blank script and write dial
 
 Episode planning and script writing show the current phase and elapsed time. After 15 seconds, the workspace reminds you that you can switch pages while the task runs.
 
-In Studio’s Script view, save the episode source and select **Generate script**. You only need a text model. Each complete shot appears in the script with its visual prompts.
+Open **Source & episodes** in the sidebar. Click where the episode ends and select **Create episode N up to here**. You can also choose **Split with AI** to have the text model split the remaining text. Review the scope and cost before confirming. Each episode owns its copy of the text. Changes to the full source leave these copies intact.
+
+In the episode’s **Script** stage, save the episode source and select **Generate script**. Check the scope and cost before confirming. For a complete script, open the **···** menu for **Continue writing** or **Rewrite entire episode**. You only need a text model. Each complete shot appears in the script with its visual prompts.
 
 If another window also changed the text, compare your draft with the latest version in **Episode source**. Copy anything you want to keep into the draft before replacing the latest text. Only the draft will remain. If you changed just the source type, you can keep the latest text.
 
-**Compare** shows **Not linked yet** when a passage is missing or occurs more than once. You can send up to 500 characters to the Agent to split into shots. For a whole episode, use **Generate script** or **Continue writing**.
+In **Episode source**, press Cmd+F or Ctrl+F in the reader to search and use the arrows to move between matches. Select a passage to create a shot, replace the selection or send it to the Agent. Choose **Edit source** to change the text or source type. To import a file, drop it into the reader, confirm the import, review the draft and save.
 
+Select a shot ID beside a paragraph to open it in **Compare**. Select the paragraph number on the shot to return to the passage. **Compare** shows **Not linked yet** when a passage is missing or occurs more than once. You can send up to 500 characters to the Agent to split into shots. For a whole episode, use **Generate script** or **Continue writing**.
+
+- **Stop writing** stops the stream on this instance and keeps committed shots. The model provider may still charge for requests already sent.
 - After an interruption, if the episode source is unchanged, select **Continue writing** to fill gaps from the last saved position. ArcReel discards partial shots. If an edited excerpt occurs more than once, check which passage it covers before continuing. If you fill the gaps by hand, select **Continue writing** and wait for the task to succeed before appending text. If no gaps remain, ArcReel skips the text model call.
 - If someone edits another shot’s source excerpt while the model is writing, ArcReel may stop saving new shots. Saved shots and manual edits remain in place. Requests already sent to the model may still incur charges. Refresh and check the script before deciding whether to continue.
-- **If the episode is only partly written**, changing the source text or type pauses writing and keeps the saved shots. Reviewing the source or changing it back won’t let you resume where you left off. To keep the existing shots, finish the script by hand. To generate the whole episode from the revised source, select **Redo script**.
+- **If the episode is only partly written**, changing the source text or type pauses writing and keeps the saved shots. Reviewing the source or changing it back won’t let you resume where you left off. To keep the existing shots, finish the script by hand. To generate the whole episode from the revised source, select **Rewrite entire episode**.
 - Once the episode is complete, if you only append text, **Continue writing** adds the new passage without restoring deleted shots. If you also edit earlier text, ArcReel matches the remaining shots’ excerpts against the revised source. It may generate shots again for passages you previously removed from the script. For existing shots, it fills only blank visual prompts when the excerpt matches the source. You can undo this new run separately.
-- **Redo script** calls the text model and may incur charges. After you confirm **Replace script**, the first complete new shot replaces all shots in the episode. The old shots and their media move to the trash.
+- **Rewrite entire episode** calls the text model and may incur charges. After you confirm **Replace script**, the first complete new shot replaces all shots in the episode. The old shots and their media move to the trash.
 - **Undo generation** also undoes any continuations. Edits to other shots stay in place. If someone has since edited the same shot, Studio reports a conflict.
 
 The built-in Agent and external MCP clients can submit the same task with `write_script`. Pass the episode ID without copying the source text. To replace the script, use `redo_script` with permission to delete and overwrite. Pass the revision from `get_episode_script` as `base_revision`.
 
 For targeted edits, pass the same revision to `patch_episode_script`. On a conflict, read the latest script and check concurrent edits first.
 
-In Studio’s Script stage, add the first shot manually or select a passage from the episode text. Click a shot to edit it. Leave the duration blank or start with the speech estimate and adjust it to the action. If a line runs long, extend the shot or split it in two. If a model doesn’t support a saved duration, choose the nearest available duration or split the shot.
+In Studio’s Script stage, choose **Write the first shot** or select a passage from the episode text. Edit text, visuals, camera directions and dialogue directly in each card. Save or discard changes before editing another shot. Select a rhythm bar in **Episode outline** to focus a shot, or an asset name to open its sheet. Leave the duration blank or start with the speech estimate and adjust it to the action. If a line runs long, extend the shot to the shortest supported duration that fits or split it in two. Without a model, you can use the estimated duration. If a model doesn’t support a saved duration, choose the nearest available duration or split the shot.
 
 Moving a shot preserves its ID. New shots and shots retrieved from trash receive fresh IDs. Adding characters or locations registers new names and preserves existing descriptions.
 
-Open Revision history to compare two revisions. Undo affects only the shots changed in the selected revision. Restore replaces the entire episode script. Both create a new revision. If another writer changed the same shot or used the same insertion point, Studio keeps your draft. Check the latest script before deciding whether to keep your edits.
+Open **Revision history** from the toolbar and select a version in the left timeline. The right pane compares it with the previous version by default. Choose **Compare with latest** or pick another baseline. Before restoring an older version, compare it with the latest script and confirm the replacement. Undo affects only the shots changed in the selected revision. Restore replaces the entire episode script. Both create a new revision. If another writer changed the same shot or used the same insertion point, Studio keeps your draft. Check the latest script before deciding whether to keep your edits.
 
 ### Stage 1: Project Goals {#stage-project-goal}
 
@@ -340,9 +351,9 @@ Check references and speakers against registered assets. In reference-to-video p
 
 ### Stage 3: Asset sheets {#stage-reference-assets}
 
-**Assets** shows the whole project. Select a card to open its details. You can edit the description, generate a sheet, upload a finished image, or restore a version. Review recurring looks, locations, props, and products before you generate shots.
+**Project assets** shows the whole project. Select a card to open its details. You can edit the description, generate a sheet, upload a finished image, or restore a version. Review recurring looks, locations, props, and products before you generate shots.
 
-Choose **Fill missing sheets for this episode** to see missing sheets referenced by the current script. Each row lists the shot IDs and an estimate when available. Sheets with an image or a generation in progress are skipped. Clear any rows you want to leave out. Clearing a missing base sheet also clears the looks that depend on it. Check the selection and price, then submit. The receipt shows which tasks started and which sheets were already available or in progress.
+Select an episode and choose **Fill missing sheets for this episode** to see missing sheets referenced by its script. Each row lists the shot IDs and an estimate when available. Sheets with an image or a generation in progress are skipped. Clear any rows you want to leave out. Clearing a missing base sheet also clears the looks that depend on it. Check the selection and price, then submit. The receipt shows which tasks started and which sheets were already available or in progress.
 
 If a generated sheet says **Description changed**, you can still use it for video. To keep it, save the description, select **Keep existing sheet**, and check the image and text together. Confirming costs nothing and leaves the image and version intact. When you switch back to that version, the workbench remembers the description you accepted for it. Other versions keep their own records. Changes to the project style or reference images can still make the sheet stale. Older versions without a record of the original inputs may lack this option.
 
@@ -403,11 +414,17 @@ Before starting, confirm:
 
 #### Browse and Batch-Generate in Storyboard {#browse-and-batch-shots}
 
-The filmstrip at the bottom of **Storyboard** lists the episode's shots in script order. It grows automatically on wide screens, and you can switch it to small, medium, or large. Click a shot to review its text, duration, and models in the inspector; when no filter is active, drag the handle to reorder shots. The generate buttons at the bottom of the inspector show both the action and the estimated price. When no video model is available, the button area shows **Video model needed** with a link to model settings. Each shot uses the project's image and video models by default, and you can pick different ones per shot. Save unsaved changes before generating; when you switch shots or leave, the workbench asks whether to save or discard them.
+The filmstrip at the bottom of **Storyboard** lists the episode's shots in script order. Click the shot count to search by ID or text, filter for shots that need attention, or change thumbnail size. Click **+** to insert a shot before or after the selected shot. When no filter is active, drag the handle to reorder shots.
 
-Click **Open viewer** and use the arrow keys to browse the episode. You can zoom and drag storyboard images and compare two versions side by side or with a slider. Videos support side-by-side comparison. If the storyboard image changes while a video is being generated, the resulting clip may be saved without being selected. Switch to **Video** on the stage and click **View versions** to preview it.
+Select a shot and review its prompt and asset references in the **Storyboard** card. Adjust the video prompt, duration, and dialogue in **Video**. Expand **Script & source** to edit the text. Reference-to-video projects show only the video card. Each card shows its active model, project parameters, estimate, and generate action at the bottom of the card. It uses the project model by default, and you can override it for this shot; if no model is configured, click **Set up** at the bottom of that card. When you have unsaved edits, save or discard them from the inspector footer before generating. If you switch shots or leave with unsaved changes, the workbench asks whether to save or discard them.
 
-Click **All shots** or press `Alt+G` to open the episode grid. Click **Select** before checking multiple shots. A batch can **Fill missing** or **Regenerate**, and storyboard images can be generated one by one or as a **Grid composite**. The list shows how many shots are new, regenerated, and skipped, with reasons. For grid composites, it also shows the number of calls after excluding skipped shots. Each composite counts as one call in the estimate. Only eligible shots on this list are submitted. If a skipped shot becomes available later, submit it separately. If you exit selection before the response arrives, check workspace notifications for the receipt for each shot.
+When a shot has both a storyboard image and a video, click **Side by side** below the stage to check the first frame while playing the video. If you switch to a shot with only one of the two, the stage shows the available image or video.
+
+If **Prompt changed** appears in the storyboard card after you save, click **Review changes** to compare the original and current prompts alongside the image. **Keep current image** is available only when the prompt is the sole verified difference. This costs nothing and the choice stays with that version when you switch away and back. Changes to references or style still need review.
+
+Click **Open viewer** or press Space and use the arrow keys to browse the episode. Scroll to zoom around the pointer, or double-click to zoom in and out. Click the version number to switch versions. With two or more images you can compare them side by side or drag the divider across the image. Compare videos side by side or step through a single clip in 1/24-second increments. If the storyboard image changes while a video is being generated, the resulting clip may be saved without being selected. Switch to **Video** on the stage and click **View versions** to preview it.
+
+Click **All shots** or press `G` or `Alt+G` to open the episode grid. Click **Select** before checking multiple shots. A batch can **Fill missing** or **Regenerate**, and storyboard images can be generated one by one or as a **Grid composite**. The list shows how many shots are new, regenerated, and skipped, with reasons. For grid composites, it also shows the number of calls after excluding skipped shots. Each composite counts as one call in the estimate. Only eligible shots on this list are submitted. If a skipped shot becomes available later, the workbench refreshes the estimate; review the updated list before clicking generate again. If you exit selection before the response arrives, check workspace notifications for the receipt for each shot.
 
 **Hand off to Agent** writes only the executable shots into the Agent draft, lists skipped shots with their reasons, and never sends the draft automatically. Shots with unsaved edits are skipped. When filling missing images one by one, check for a pending composite first. Splitting it can save the cost of generating those shots again. If you delete a shot from the composite, the original image remains in the project history but can no longer be split. Select the remaining shots for a new estimate.
 
@@ -415,7 +432,7 @@ When the current shot is outside the filter results, the inspector is read-only.
 
 When an Agent, a background task, an external MCP client, or another window changes a shot or asset on screen, its border pulses twice over about three seconds. With reduced motion enabled, the border stays highlighted briefly. Dots on the filmstrip, episode list, or stage tabs indicate off-screen changes. Saving in the current window refreshes the content without a highlight. You still receive a batch notification when a grid composite requested in this window is ready.
 
-If you leave the Assets stage and switch episodes during an import from the asset library, the notification still lists the assets you imported. If the asset list fails to refresh, reload the page to see the changes. If you switch projects while importing assets or submitting a batch, choose **View** in the result notification to return to the original project. The workbench asks what to do with any unsaved edits before you leave.
+If you leave Project assets and switch episodes during an import from the asset library, the notification still lists the assets you imported. If the asset list fails to refresh, reload the page to see the changes. If you switch projects while importing assets or submitting a batch, choose **View** in the result notification to return to the original project. The workbench asks what to do with any unsaved edits before you leave.
 
 Workspace Notifications shows one result when a generation batch ends. Two submissions each get a result even if they share a task. Choose **View** to open the affected item, then **Back to where I was** to restore your position, filters, and checked items. A completed video may be available only in version history. Grid images still need review and splitting.
 
