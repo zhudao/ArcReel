@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { CanvasAgentMarker } from "../agent/CanvasAgentMarker";
+import { useCanvasAgentMarkers, type AgentMarker } from "../agent/useCanvasAgentMarkers";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Bot, Film, LayoutGrid, Plus } from "lucide-react";
 import { cn } from "cn";
@@ -17,9 +19,8 @@ import { buildStudioPath } from "../studio-location";
 import { useStudioScrollMemory, useStudioStore } from "../studio-store";
 import { isFiltered, matchesShot, useShotsView, type EpisodeScriptRead, type ShotFacts } from "./episode-shots";
 import { editShotOrder, isDirty, isShotDraftPending, shotDraftKey, useShotDrafts } from "./shot-draft";
-import { ShotFilterControls, useStripSize } from "./ShotFilter";
-
-const STRIP_REM = { s: 3.75, m: 5, l: 7 };
+import { stripStyle, useStripSize } from "./strip-size";
+import { ShotFilterControls } from "./ShotFilter";
 
 export function useShotAgent() {
   const { location, openFocus } = useStudio();
@@ -107,15 +108,15 @@ export function taskPercent(shot: ShotFacts) {
   return typeof percentage === "number" ? Math.min(100, Math.max(0, Math.round(percentage))) : undefined;
 }
 
-export function ShotMarks({ shot }: { shot: ShotFacts }) {
+export function ShotMarks({ shot, marker }: { shot: ShotFacts; marker?: AgentMarker }) {
   const task = shot.task;
   const dot = task?.status === "failed" ? "bg-destructive" : shot.status?.storyboard_status === "stale" ? "bg-amber-400"
     : task?.status === "queued" ? "border border-white" : "";
   const agentActive = task?.source === "agent" && (task.status === "queued" || task.status === "running");
   return <>
     {dot && <span className={cn("absolute top-1 right-1 size-2 rounded-full ring-1 ring-black/30", dot)} />}
-    {(agentActive || shot.video) && <span className="absolute top-1 left-1 flex items-center gap-0.5">
-      {agentActive && <Bot className="glass-media size-4 rounded p-0.5" />}
+    {(marker || agentActive || shot.video) && <span className="absolute top-1 left-1 flex items-center gap-0.5">
+      <CanvasAgentMarker status={marker ?? (agentActive ? "active" : undefined)} />
       {shot.video && <Film className="glass-media size-3.5 rounded p-0.5" />}
     </span>}
     {task?.status === "running" && <progress max={100} value={taskPercent(shot)} className="absolute inset-x-0 bottom-0 h-1 w-full accent-primary" />}
@@ -125,10 +126,10 @@ export function ShotMarks({ shot }: { shot: ShotFacts }) {
 export function ShotFilmstripDock({ read }: { read: EpisodeScriptRead }) {
   const { t } = useTranslation("dashboard");
   const { location, layout, go } = useStudio();
+  const agentMarkers = useCanvasAgentMarkers();
   const project = useStudioProject();
   const [view, update] = useShotsView();
   const density = useStripSize();
-  const size = density.size;
   const { sortDisabled, move } = useShotOrder(read);
   const fingerprint = useProjectsStore((s) => s.getAssetFingerprint);
   const selected = location.selection?.kind === "shot" ? location.selection.shot_id : null;
@@ -174,10 +175,6 @@ export function ShotFilmstripDock({ read }: { read: EpisodeScriptRead }) {
     return () => box.removeEventListener("wheel", onWheel);
   }, [ready]);
   const pendingShotHref = useStudioStore((s) => s.pendingShotHref);
-  const effective = size === "auto" ? (layout.stagePx >= 1100 ? "l" : layout.stagePx >= 700 ? "m" : "s") : size;
-  const ratio = project?.aspect_ratio === "9:16" ? 9 / 16 : 16 / 9;
-  // 排序只在未筛选、非选择态、读到修订时开放，鼠标与键盘一起禁用。
-
 
   const revealShot = useCallback(
     (button: HTMLButtonElement | null) => {
@@ -193,7 +190,7 @@ export function ShotFilmstripDock({ read }: { read: EpisodeScriptRead }) {
   const select = (id: string) => go({ ...location, selection: { kind: "shot", shot_id: id } });
 
 
-  const vars = { "--strip-h": `${STRIP_REM[effective]}rem`, "--strip-w": `${Math.max(STRIP_REM[effective] * ratio, 3.6)}rem` } as CSSProperties;
+  const vars = stripStyle(density.size, layout.stagePx, project?.aspect_ratio === "9:16");
   return (
     <section aria-label={t("shots_strip")} data-testid="shot-strip" className="glass-surface mx-2.5 mb-2.5 flex shrink-0 items-center gap-1 rounded-2xl px-2">
       <ShotFilterControls read={read} density={density} />
@@ -210,7 +207,7 @@ export function ShotFilmstripDock({ read }: { read: EpisodeScriptRead }) {
                     alt="" className="object-cover" loading="lazy"
                     fallback={<span className="line-clamp-2 px-1 text-xs text-muted-foreground wrap-anywhere">{shot.excerpt}</span>} />
                   <span className="glass-media absolute bottom-1 left-1 max-w-[calc(100%-0.5rem)] truncate rounded px-1 font-mono text-[10px] tracking-tight">{shot.id}</span>
-                  <ShotMarks shot={shot} />
+                  <ShotMarks shot={shot} marker={agentMarkers.get(shot.id)} />
                 </button>
                 {!sortDisabled && <span className="glass-media absolute top-0 left-0 rounded-md opacity-0 focus-within:opacity-100 group-hover:opacity-100">
                   <SortableHandle label={t("shots_reorder", { id: shot.id })} />

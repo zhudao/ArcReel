@@ -47,6 +47,13 @@ it("protects a filtered-out shot until the editor explicitly resumes", () => {
   expect(screen.queryByTestId("shot-filtered-out")).not.toBeInTheDocument();
 });
 
+it("counts narration as speech even without a dialogue row", async () => {
+  vi.spyOn(episodesApi, "estimateScriptTiming").mockResolvedValue({ draft: 8 });
+  inspector();
+  expect(await screen.findByText(/旁白约 8s/)).toBeVisible();
+  expect(screen.queryByText(/纯画面/)).not.toBeInTheDocument();
+});
+
 it("rebases the edited prompt on the remote revision and retries only the local change", async () => {
   useShotDrafts.getState().put(shotDraftKey(target), {
     base: 3, original, patch: { image_prompt: "我的画面" }, notice: "conflict",
@@ -81,14 +88,11 @@ it("offers model setup alongside a missing reference without probing an empty vi
     targets: [], skipped: [{ unit_id: target.id, reason: "reference_asset_missing" }], estimated_cost: null, unpriced_count: 0,
   });
   inspector();
-  expect(await screen.findByText("需要视频模型")).toBeVisible();
-  expect(await screen.findByText("需要图像模型")).toBeVisible();
+  expect(await screen.findByText("需要图像和视频模型")).toBeVisible();
   expect(capabilities).not.toHaveBeenCalled();
   expect(screen.queryByTestId("shot-inspector-footer")).not.toBeInTheDocument();
   expect(await screen.findByText("引用的资产还没有资产图。")).toBeVisible();
-  const configureButtons = screen.getAllByRole("button", { name: "去配置" });
-  expect(configureButtons).toHaveLength(2);
-  fireEvent.click(configureButtons[1]);
+  fireEvent.click(screen.getByRole("button", { name: "去配置" }));
   expect(context.go).toHaveBeenCalledWith(expect.objectContaining({ view: "settings", settingsTab: "models" }));
 });
 
@@ -201,4 +205,28 @@ it("uses a compact select dropdown when a video model exposes 5 or more discrete
   const trigger = await screen.findByRole("combobox", { name: "时长（秒）" });
   expect(trigger).toBeVisible();
   expect(screen.queryByRole("spinbutton", { name: "时长（秒）" })).not.toBeInTheDocument();
+});
+
+it("分镜图过期时，行内编辑器禁止重新生成视频并提示处理方式", async () => {
+  useProjectsStore.setState({ currentProjectName: target.project });
+  vi.mocked(API.estimateGeneration).mockResolvedValue({
+    targets: [{ unit_id: target.id }], skipped: [], estimated_cost: null, unpriced_count: 0,
+  });
+  const shot = { ...read.shots[0], image: "a.png", video: "a.mp4", status: {
+    storyboard_status: "stale", video_status: "current", storyboard_version_count: 1, video_version_count: 1,
+    kept_from_older_prompt: false, storyboard_stale_diff: null,
+  } } as const;
+  const editor = (storyboard_status: "current" | "stale") => (
+    <StudioContext.Provider value={context}>
+      <ShotReadContext.Provider value={{ ...read, shots: [{ ...shot, status: { ...shot.status, storyboard_status } }] }}>
+        <ShotInspector inlineId={target.id} />
+      </ShotReadContext.Provider>
+    </StudioContext.Provider>
+  );
+  const { rerender } = render(editor("current"));
+  const button = screen.getByRole("button", { name: /重新生成视频/ });
+  await waitFor(() => expect(button).toBeEnabled());
+  rerender(editor("stale"));
+  expect(button).toBeDisabled();
+  expect(button).toHaveAttribute("title", "需先更新或保留分镜图");
 });

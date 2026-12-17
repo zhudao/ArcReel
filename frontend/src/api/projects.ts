@@ -23,11 +23,6 @@ import type {
   AssistantSessionActivityPayload,
 } from "@/types";
 import type {
-  PresentationReadModel,
-  PresentationRequestOptions,
-  PresentationResourceType,
-} from "@/types/generation/presentation";
-import type {
   DeletedProjectListing,
   FileViewListing,
   RestoreResult,
@@ -105,19 +100,6 @@ function versionsResourcePath(projectName: string, resourceType: string, resourc
   return `${base}/${encodeURIComponent(resourceType)}/${encodeURIComponent(resourceId)}`;
 }
 
-function presentationEndpoint(
-  projectName: string,
-  resourceType: PresentationResourceType,
-  resourceId: string,
-  options: PresentationRequestOptions,
-  suffix = "",
-): string {
-  const query = new URLSearchParams({ variant: options.variant ?? "post_production" });
-  if (options.videoVersion !== undefined) query.set("video_version", String(options.videoVersion));
-  if (options.audioVersion !== undefined) query.set("audio_version", String(options.audioVersion));
-  return `/projects/${encodeURIComponent(projectName)}/presentations/${resourceType}/${encodeURIComponent(resourceId)}${suffix}?${query.toString()}`;
-}
-
 function normalizeDiagnosticsBucket(value: unknown): { code: string; message: string; location?: string }[] {
   if (!Array.isArray(value)) {
     return [];
@@ -162,6 +144,10 @@ function editTimelinePath(projectName: string, timelineId: string): string {
 export const projectsApi = {
   async listProjects(options: { signal?: AbortSignal } = {}): Promise<{ projects: ProjectSummary[] }> {
     return apiTransport.request("/projects", { signal: options.signal });
+  },
+
+  async duplicateProject(name: string): Promise<{ name: string; diagnostics: ImportProjectResponse["diagnostics"] }> {
+    return apiTransport.request(`/projects/${encodeURIComponent(name)}/duplicate`, { method: "POST" });
   },
 
   async createProject(
@@ -422,30 +408,6 @@ export const projectsApi = {
     return `${API_BASE}${editTimelinePath(project, timeline)}/${path}/download?${query}`;
   },
 
-  async getPresentation(
-    projectName: string,
-    resourceType: PresentationResourceType,
-    resourceId: string,
-    options: PresentationRequestOptions = {},
-  ): Promise<PresentationReadModel> {
-    const endpoint = presentationEndpoint(projectName, resourceType, resourceId, options);
-    return apiTransport.request(endpoint, { signal: options.signal });
-  },
-
-  async downloadPresentationBundle(
-    projectName: string,
-    resourceType: PresentationResourceType,
-    resourceId: string,
-    options: PresentationRequestOptions = {},
-  ): Promise<{ blob: Blob; filename: string }> {
-    const endpoint = presentationEndpoint(projectName, resourceType, resourceId, options, "/bundle");
-    const response = await fetch(`${API_BASE}${endpoint}`, withAuth());
-    await throwIfNotOk(response, `HTTP ${response.status}`);
-    const disposition = response.headers.get("Content-Disposition") ?? "";
-    const filename = disposition.match(/filename="?([^";]+)"?/)?.[1] ?? `${resourceId}_presentation.zip`;
-    return { blob: await response.blob(), filename };
-  },
-
   async listEditTimelines(
     projectName: string,
     episode: number,
@@ -473,6 +435,13 @@ export const projectsApi = {
     return apiTransport.request(`${editTimelinePath(projectName, timelineId)}/edit`, {
       method: "POST",
       body: JSON.stringify(draft),
+    });
+  },
+
+  async restoreEditTimeline(project: string, id: string, base_revision: number, revision: number): Promise<EditTimelineResult> {
+    return apiTransport.request(`${editTimelinePath(project, id)}/restore`, {
+      method: "POST",
+      body: JSON.stringify({ base_revision, revision }),
     });
   },
 

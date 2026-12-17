@@ -9,11 +9,11 @@ import { useTaskRefresh } from "@/hooks/useTaskRefresh";
 import { useWorkspaceProjection } from "@/hooks/useWorkspaceProjection";
 import { useAssistantSession } from "@/hooks/useAssistantSession";
 import { useProjectsStore } from "@/stores/projects-store";
-import type { FocusTarget, ProjectData } from "@/types";
-import type { StudioLayoutInput } from "./layout/plan-layout";
+import type { FocusTarget } from "@/types";
 import { ColumnResize } from "./layout/ColumnResize";
 import { useStudioLayout } from "./layout/useStudioLayout";
-import { morphAgentPanel } from "./agent/panel-morph";
+import { BrandOrb } from "@/components/ui/orb";
+import { cancelAgentMorph, transitionAgentPanel } from "./agent/panel-morph";
 import { useAgentPanelShortcut } from "./agent/useAgentPanelShortcut";
 import { useStudioSessionRoute } from "./agent/useStudioSessionRoute";
 import { StudioAgentPanel } from "./StudioAgentPanel";
@@ -25,21 +25,6 @@ import { useOpenNotification } from "./useOpenNotification";
 import { entryEpisode, rememberEpisode, useStudioStore } from "./studio-store";
 import { StudioSidebar } from "./StudioSidebar";
 import { StudioWorkArea } from "./StudioStage";
-
-/** 当前位置需要的列：阶段声明的检查器与素材库，以及分镜阶段 16:9 画幅想要的更宽舞台。 */
-function stageColumns(
-  location: StudioLocation,
-  aspectRatio: ProjectData["aspect_ratio"],
-): Pick<StudioLayoutInput, "stage" | "inspectorKind" | "wideStage"> {
-  if (location.view === "source") return { stage: "source", inspectorKind: "outline", wideStage: false };
-  const stage = location.view === "workbench" ? location.stage : location.view;
-  const visible = stage === "assets" ? location.selection?.kind === "asset" : stage !== "settings" && location.episode !== null;
-  return {
-    stage,
-    inspectorKind: !visible ? "none" : stage === "script" ? "outline" : "detail",
-    wideStage: stage === "shots" && (typeof aspectRatio === "string" ? aspectRatio : aspectRatio?.video ?? aspectRatio?.storyboard) === "16:9",
-  };
-}
 
 /** 一次 Escape 只收起一个抽屉。焦点在外时，先收起最近打开的抽屉。 */
 function useDrawerEscape(agent: boolean, inspector: boolean, closeAgent: () => void, closeInspector: () => void) {
@@ -88,12 +73,16 @@ function StudioProject({
   const missing = useWorkspaceProjection(project, location.view === "workbench" ? location.episode : null, location.episode === null);
   useTaskRefresh(project);
   useTaskFailureNotifications(project);
-  const agent = useAssistantSession(project, { selectSession: false });
+  const agent = useAssistantSession(project);
 
   const enterProject = useStudioStore((s) => s.enterProject);
-  useEffect(() => {
+  const previousAsset = useRef<string | null>(null);
+  useLayoutEffect(() => {
     enterProject(project);
-    return () => enterProject(null);
+    return () => {
+      previousAsset.current = null;
+      enterProject(null);
+    };
   }, [enterProject, project]);
 
   const projectData = useProjectsStore((s) => (s.currentProjectName === project ? s.currentProjectData : null));
@@ -111,10 +100,10 @@ function StudioProject({
 
   const setLastWorkbenchHref = useStudioStore((s) => s.setLastWorkbenchHref);
   useEffect(() => {
-    if (location.view !== "workbench" || location.episode === null) return;
+    if (location.view === "settings" || (location.view === "workbench" && !location.episode)) return;
     // 项目记忆只恢复工作位置，不能把一次审片请求存成下次返回的自动播放。
-    setLastWorkbenchHref(buildStudioPath({ ...location, review: undefined }));
-    rememberEpisode(project, location.episode);
+    setLastWorkbenchHref(buildStudioPath({ ...location, review: undefined, session: null, approvalId: null }));
+    if (location.episode) rememberEpisode(project, location.episode);
   }, [location, project, setLastWorkbenchHref]);
 
   const legacyEpisode = location.legacyAssetEpisode;
@@ -163,40 +152,38 @@ function StudioProject({
   }), [confirmLeave, navigate]);
   const dismissReturn = useStudioStore((s) => s.clearReturnPoints);
 
-  const sidebarPreference = useStudioStore((s) => s.sidebarPreference);
-  const assetDetail = location.view === "assets" && location.selection?.kind === "asset";
-  const drawerOpen = useStudioStore((s) => s.inspectorDrawerOpen);
-  const inspectorDrawerOpen = assetDetail || drawerOpen;
-  const layout = useStudioLayout({
-    ...stageColumns(location, projectData?.aspect_ratio),
-    agentOpen: location.session !== null,
-    sidebarPreference,
-    inspectorDrawerOpen,
-  });
+  const inspectorDrawerOpen = useStudioStore((s) => s.inspectorDrawerOpen);
+  const layout = useStudioLayout(location, projectData?.aspect_ratio, inspectorDrawerOpen);
+
+  // 新选择自动打开窄屏抽屉，手动关闭时保留选择与草稿。
+  const assetId = location.view === "assets" && location.selection?.kind === "asset"
+    ? `${location.selection.asset_type}/${location.selection.asset_id}` : null;
+  useLayoutEffect(() => {
+    const store = useStudioStore.getState();
+    if (assetId !== previousAsset.current) {
+      store.setInspectorDrawerOpen(!!assetId && layout.inspector === "drawer");
+    }
+    previousAsset.current = assetId;
+  }, [assetId, layout.inspector]);
 
   useStudioSessionRoute(location, go, agent);
+  // 浏览器后退、布局偏好变更或离开项目时，旧面板的终点已不再有效。
+  useLayoutEffect(() => cancelAgentMorph, [layout.sidebarPx, layout.agentPx, layout.agent]);
   const openSession = useCallback(
-    (session: string, origin?: HTMLElement | null) => {
+    (session: string) => {
       const next = { ...location, session, approvalId: null };
       if (location.session !== null) go(next);
-      else morphAgentPanel(() => go(next), { from: origin });
+      else transitionAgentPanel("open", session, () => go(next));
     },
     [go, location],
   );
   const closeAgent = useCallback(() => {
-    // 收回目标在提交后才确定：侧栏可能已从图标栏恢复，会话组也可能是收起的。
-    const findTarget = () =>
-      document.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(location.session ?? "")}"]`) ??
-      document.querySelector<HTMLElement>('[aria-controls="studio-session-list"]');
-    morphAgentPanel(() => go({ ...location, session: null, approvalId: null }), { to: findTarget });
-    findTarget()?.focus({ preventScroll: true });
+    if (location.session === null) return;
+    transitionAgentPanel("close", location.session, () => go({ ...location, session: null, approvalId: null }));
   }, [go, location]);
   useAgentPanelShortcut(location.session !== null, openSession, closeAgent);
-  const closeInspector = useCallback(() => {
-    if (assetDetail) go({ ...location, selection: null });
-    else useStudioStore.getState().setInspectorDrawerOpen(false);
-  }, [assetDetail, go, location]);
-  useDrawerEscape(layout.agent === "drawer", assetDetail || (layout.inspector === "drawer" && inspectorDrawerOpen), closeAgent, closeInspector);
+  const closeInspector = useCallback(() => useStudioStore.getState().setInspectorDrawerOpen(false), []);
+  useDrawerEscape(layout.agent === "drawer", layout.inspector === "drawer" && inspectorDrawerOpen, closeAgent, closeInspector);
 
   const value = useMemo<StudioContextValue>(
     () => ({
@@ -240,6 +227,7 @@ function StudioProject({
         className="surface-canvas relative grid h-dvh w-full grid-cols-(--studio-cols) gap-(--studio-gap) overflow-hidden p-(--studio-gap)"
       >
         <StudioSidebar />
+        <div hidden data-agent-echo><BrandOrb size="sm" /></div>
         {layout.agent === "pref" || layout.agent === "min" ? <StudioAgentPanel /> : null}
         {layout.agentPx > 0 && <ColumnResize column="agent" />}
         <StudioWorkArea />

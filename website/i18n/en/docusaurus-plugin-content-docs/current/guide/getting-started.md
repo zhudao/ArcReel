@@ -129,7 +129,9 @@ Run a small batch first so you can check the provider quota, turnaround time, an
 
 ## 4. Create Your First Project {#create-first-project}
 
-In the lobby, click **New project**. Search existing projects by name. Narration and drama projects without episodes open in **Source & episodes**. Projects with episodes open at the first episode on your first visit. Later visits open the most recent episode you viewed on this device that still exists. The **Agent** menu in the top bar lists running sessions and those waiting for your answer or approval. Select a session to return to its project and conversation. If the referenced episode still exists, it opens too.
+In the lobby, click **New project**. Press ⌘K or Ctrl+K to search by name, filter by status, or sort by title or activity. **Continue creating** opens the most recently active project at the source, asset, script, shot, or timeline clip last viewed on this device. Searching or filtering puts every matching project in the list. The four progress indicators show script shots, asset sheets, ready videos, and timeline clips with video. Hover over the shots indicator for storyboard counts. Exported means the project has a final cut or a Jianying draft. Choose **Duplicate project** from a card menu for an independent copy with the same contents as a full backup.
+
+Narration and drama projects without episodes open in **Source & episodes**. Projects with episodes open at the first episode on your first visit. Later visits open the most recent episode you viewed on this device that still exists. The **Agent** menu in the top bar lists running and failed sessions and those waiting for your answer or approval. Select a session to return to its project and conversation. If the referenced episode still exists, it opens too.
 
 ### 4.1 Choose a Starting Point {#choose-project-source}
 
@@ -145,7 +147,7 @@ If the original already contains scenes and dialogue, choose **Existing screenpl
 
 #### One-line Idea {#source-idea}
 
-Enter your idea and click **Create and start shaping**. Review or edit the prefilled message in the new Agent session for Episode 1, then send it. The Agent asks questions and proposes an outline. Once you confirm it, the Agent saves the prose as a novel under **Script → Episode source**. If prompted to approve the write, check the text and episode first.
+Enter a project title and click **Create and start shaping**. If you leave the idea blank, the project title becomes the starting idea. Review or edit the prefilled message in the new Agent session for Episode 1, then send it. Follow the Agent’s replies live in **Story draft** as it asks questions and proposes an outline. Once you confirm it, the Agent saves the prose as a novel under **Script → Episode source**. If prompted to approve the write, check the text and episode first.
 
 #### Blank Project {#source-blank}
 
@@ -161,7 +163,7 @@ Choose **Import from backup** and select your project ZIP. Review any upgrade no
 
 ### 4.2 Choose a Content Mode {#choose-content-mode}
 
-Enter the project title and choose a content mode, aspect ratio, and video generation method. The content mode determines the script structure independently of the source type. The generation method determines whether to create storyboard images first or generate video directly from references. **You cannot change the content mode or video generation method after creation.** See the [mode selection table](./workflows.md#mode-selection-table).
+Enter the project title and adjust the content mode, aspect ratio, and video generation method as needed. Novels default to Narration/Commentary. Screenplays, ideas, and blank projects default to Drama. Once you choose a content mode, switching starting points preserves it. Video generation defaults to Storyboard to Video. The content mode determines the script structure independently of the source type. The generation method determines whether to create storyboard images first or generate video directly from references. **You cannot change the content mode or video generation method after creation.** See the [mode selection table](./workflows.md#mode-selection-table).
 
 You can adjust the visual style, models, and voiceover in project settings. If source import or episode creation fails after the project has been created, retry in the dialog or open the existing project to check its contents.
 
@@ -231,12 +233,16 @@ The timeline keeps clip order, durations, and source in and out points. Reorderi
 
 Below the stage are four tracks for video, narration, subtitles, and music. Edit them directly:
 
-- Click a shot in the media bin on the left to insert it after the selected clip, or at the end when nothing is selected.
+- Drag a shot from the media bin onto the timeline. Click **+** on a shot to insert it after the selected clip, or at the end when nothing is selected.
 - Drag a clip to reorder it, or drag its edges to change the in and out points. Dragging only previews the change locally and saves once when you release. Press Esc to cancel without saving.
-- Move the playhead into a clip and press S, or click **Split** in the inspector. Use Tab to move focus, press Enter or Space to select a clip, then press Delete to remove it. In a narrow media bin, click **Music** at the top to upload or place a track.
+- Move the playhead into a clip and press S, or click **Split** in the timeline toolbar. Use Tab to move focus, press Enter or Space to select a clip, then press Delete to remove it. In a narrow media bin, click **Music** at the top to upload or place a track.
 - Set the original audio volume, hold duration, and transition to the next clip in the inspector on the right. After typing a time or adjusting the volume with the arrow keys, press Enter or move focus away to save. Press Esc to cancel. Dragging the volume slider saves when you release it.
 
-Click a subtitle line on the subtitle track to rewrite the text shown in this cut. The change applies only to the selected line. A repeated line in the same shot and the same shot reused elsewhere are not affected. When you split a clip, the second half keeps the rewritten text. If you trim a line out of a clip, its rewrite reappears when you extend the clip to include it again. When you delete a clip, its rewrites are removed too. The change is saved only in the current edit timeline. The script dialogue stays the same and no voiceover is generated again. Click **Restore original** to undo it. If the script dialogue changes later, the old rewrite no longer applies and the subtitle shows the new dialogue. Subtitle style applies to the whole video and cannot be set per line. The final cut, animatic, and Jianying draft use the rewritten text. Earlier revisions still show the original line.
+Select a clip while paused to see its first frame on its own. Click the button above a cut to choose a transition. Play the timeline or drag the playhead back and forth along the ruler to preview the transition. The magnet toggles snapping to cuts and the playhead while trimming. Hold Alt to bypass snapping. **Undo** and **Redo** each append a revision to the current timeline. Once another window or the Agent saves a change, earlier actions are no longer available to undo.
+
+Open the missing video count in the timeline toolbar and choose a shot and timecode to jump to the start of that clip. Waveforms help distinguish audio clips. The wedges at the ends of a music clip show the scheduled fades. Select a clip and click **Edit prompt** at the top of the inspector to edit the source shot. After saving, you can regenerate it. Other clips using that shot also follow the new version.
+
+Select a clip to edit its subtitles by timecode in the inspector. Select a line on the subtitle track to see the original text. The change applies only to the selected line. A repeated line in the same shot and the same shot reused elsewhere are not affected. When you split a clip, the second half keeps the rewritten text. If you trim a line out of a clip, its rewrite reappears when you extend the clip to include it again. When you delete a clip, its rewrites are removed too. The change is saved only in the current edit timeline. The script dialogue stays the same and no voiceover is generated again. Click **Restore original** to undo it. If the script dialogue changes later, the old rewrite no longer applies and the subtitle shows the new dialogue. Subtitle style applies to the whole video and cannot be set per line. The final cut, animatic, and Jianying draft use the rewritten text. Earlier revisions still show the original line.
 
 After typing, click **Save**. If the original line in the script changes before you save, ArcReel rejects the entire edit. Check the new line before editing the subtitle again. Closing the inspector keeps your input. Until you save, **Export** is unavailable and you cannot insert media or drag clips. Selecting another line or clip, or switching cut or stage, asks whether to save or discard.
 
@@ -244,16 +250,16 @@ If another window or the Agent saves the same edit timeline first, your change i
 
 If another window deletes the current cut, this page keeps your unsaved input and drafts without switching to another cut. Keep this page open and restore the original cut from the project trash in another window. If this page still shows the cut as missing, click **Retry**. To drop your edits, click **Discard changes**.
 
-In **Edit**, select a timeline, save your changes, and click **Export**. Check the timeline name and revision before choosing a format.
+In **Edit**, select a timeline, save your changes, and click **Export**. Check the timeline name, revision, and counts of video clips, stills, and placeholders before choosing a format.
 
 - **Final cut** renders an MP4. Open a **Jianying draft** in Jianying Desktop to continue editing. Both need video covering each clip’s in and out points.
-- **Images ZIP** includes original images in clip order. **Storyboard PDF** shows each image, shot ID, start time, and duration. **Animatic MP4** plays the boards with the edit’s timing, holds, transitions, available narration, subtitles, and music. These three formats require a storyboard image and a known range for each clip. They work without an Agent or video model. Reference video projects can export a final cut or a Jianying draft.
+- **Images ZIP** includes original images in clip order. **Storyboard PDF** shows each image, shot ID, start time, and duration. **Preview MP4** plays the boards with the edit’s timing, holds, transitions, available narration, subtitles, and music. These three formats require a storyboard image and a known range for each clip. They work without an Agent or video model. Reference video projects can export a final cut or a Jianying draft.
 
-Check missing clips under **Final cut**. Click a clip to locate the cut or a shot ID to edit the shot, then use the return button. A shot used three times can leave three gaps, but it is quoted and generated once. If the expected video ends before the out point, select a longer version or adjust the cut. Generating missing videos is a separate action.
+Check missing clips and per-shot prices under **Final cut MP4** or **Jianying draft**. Click **Locate clip** to return to the timeline. Follow the prompts to add a missing storyboard image or set up a video model. A shot used three times can leave three gaps, but it is quoted and generated once. If the expected video ends before the out point, select a longer version or adjust the cut. Generating missing videos is a separate action.
 
 ArcReel creates tasks only for shots you confirmed that still lack video when each task is submitted. If another window adds the video first, the receipt lists the skipped shot. If the submission check finds that the video is too short, the receipt flags it. Check the clip and select a longer version or adjust the out point. If the cut changes during submission, tasks already queued continue to run. Reopen **Export** and check the latest revision and remaining gaps before submitting again.
 
-Click **Download** when the task finishes. Reopen the timeline to see progress and results. If another revision is exporting the same output, wait for it to finish. Images ZIP, Storyboard PDF, and Animatic MP4 show the revision of the available file. Click **Download previous file** to retrieve the previous export. Exporting again replaces the previous file for that format and option set. Download it first if you need to keep it.
+Click **Download** when the task finishes. Reopen the timeline to see progress and results. If another revision is exporting the same output, wait for it to finish. Images ZIP, Storyboard PDF, and Preview MP4 show the revision of the available file. Click **Download previous file** to retrieve the previous export. Exporting again replaces the previous file for that format and option set. Download it first if you need to keep it.
 
 With authentication enabled, each click on **Download** or **Download previous file** requests a single-use link. If the download is interrupted, click the button again. If another export has replaced the selected file, the download stops. Reopen **Export** and check the file version before downloading again.
 
@@ -262,7 +268,7 @@ Each combination of **Final cut** options is saved separately.
 - **Narration version**: available only to TTS voiceover projects, defaulting to **With narration**. A narration longer than its clip is mixed in at its full length; it is not shortened, later narrations are not shifted, and the issue list reports the overlap. Whatever runs past the end of the final cut is cut off.
 - **Burn in subtitles**: checked by default. Subtitles are drawn into the video frames and cannot be turned off during playback; the font is the bundled Source Han Sans. When subtitles contain characters this font lacks, the issue list names those characters.
 
-For background music, click the upload button next to **Music** in the media bin and upload MP3, WAV, or M4A audio (up to 100 MB). ArcReel measures the loudness once during upload and brings every BGM to the same loudness level; near-silent audio cannot be uploaded. BGM belongs to the whole project, so edit timelines in every episode can use it. Click a track in the media bin to place it at the playhead. Drag it on the music track to move it, or drag its edges to trim it. Adjust its start, in and out points, volume, and fades in the inspector, or delete the placement. You can also ask the Agent to place BGM; when the BGM is shorter than the timeline, the Agent places another section after it. Only one BGM plays at a time; any part past the end of the edit timeline is cut off with a 1-second fade-out at the cut. Both the final cut and the Jianying draft mix in the BGM. Uploaded BGM files cannot be deleted from the page yet.
+For background music, open **Audio** in the media bin, click the upload button next to **Music**, and upload MP3, WAV, or M4A audio (up to 100 MB). ArcReel measures the loudness once during upload and brings every BGM to the same loudness level; near-silent audio cannot be uploaded. BGM belongs to the whole project, so edit timelines in every episode can use it. Click the play button to audition a track, then click **+** beside its name to place it at the playhead. Drag it on the music track to move it, or drag its edges to trim it. Adjust its start, in and out points, volume, and fades in the inspector, or delete the placement. You can also ask the Agent to place BGM; when the BGM is shorter than the timeline, the Agent places another section after it. Only one BGM plays at a time; any part past the end of the edit timeline is cut off with a 1-second fade-out at the cut. Both the final cut and the Jianying draft mix in the BGM. Uploaded BGM files cannot be deleted from the page yet.
 
 Before exporting, check the following items.
 
@@ -273,7 +279,7 @@ Before exporting, check the following items.
 - whether background music is needed;
 - whether adjacent clips need transitions.
 
-In the inspector, choose **Dissolve**, **Fade through black**, or **Fade through white** between a clip and the next one. Other transitions from earlier versions are kept and exported but cannot be newly selected. The preview fades the picture out and in around the cut. Fade through black matches the export. Dissolve and fade through white pass through black in the preview, so check the exported video for the final effect.
+In the inspector, choose **Dissolve**, **Fade through black**, or **Fade through white** between a clip and the next one. Other transitions from earlier versions are kept and exported but cannot be newly selected. Dissolve blends the two pictures across the cut. The other two transitions fade through black or white in the preview.
 
 ### 7.2 Export a Jianying draft {#export-jianying-draft}
 

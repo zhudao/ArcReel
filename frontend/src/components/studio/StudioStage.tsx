@@ -7,22 +7,20 @@ import { Button } from "@/components/ui/button";
 import { useStudio } from "./studio-context";
 import type { StudioStage } from "./studio-location";
 import { useStudioStore } from "./studio-store";
-import { StudioFailureCanvas, StudioPendingProvider } from "./StudioPendingItems";
-import { InspectorSkeleton, SourceDeskSkeleton } from "./shared/StudioSkeleton";
+import { StudioPendingProvider } from "./StudioPendingItems";
+import { InspectorSkeleton, ProjectSettingsSkeleton, ShotsStageSkeleton, SourceDeskSkeleton } from "./shared/StudioSkeleton";
+import { useInspectorPresence } from "./shared/useInspectorPresence";
 import { StudioTopBar } from "./StudioTopBar";
-import { StageHeader } from "./StageHeader";
 import { ScriptContext, useScriptManuscript } from "./script/useScriptManuscript";
 import { ScriptOutlineInspector, ScriptOutlineTitle } from "./script/ScriptOutlineInspector";
 import { ScriptEditor } from "./script/ScriptEditor";
 import { ShotReadContext, useEpisodeScript, useShotStageRead } from "./shots/episode-shots";
 import { ShotInspector, ShotInspectorTitle } from "./shots/ShotInspector";
-import { StudioExport } from "./StudioExport";
-import { StudioProjectSettings } from "./settings/StudioProjectSettings";
 import { ShotsStage } from "./shots/ShotsStage";
 import { EditBin } from "./edit/EditBin";
-import { EditInspector } from "./edit/EditInspector";
+import { EditInspector, EditInspectorTitle } from "./edit/EditInspector";
 import { EditSessionProvider } from "./edit/edit-session";
-import { EditStageBody, TimelinePicker } from "./edit/EditStage";
+import { EditStageBody } from "./edit/EditStage";
 
 /**
  * 工作区：顶栏 + 中区（素材库 | 舞台 | 检查器）。宽度全部来自列宽方案，挂载内容不自行测量视口。
@@ -43,6 +41,7 @@ interface StageMount {
   bin?: () => ReactNode;
 }
 
+const StudioProjectSettings = lazy(() => import("./settings/StudioProjectSettings"));
 const loadSource = () => import("./StudioProjectSource");
 const LazySource = lazy(loadSource);
 let prefetchedSource: Awaited<ReturnType<typeof loadSource>> | undefined;
@@ -52,8 +51,8 @@ export function warmProjectSource() {
   void loadSource().then(module => { prefetchedSource = module; }).catch(() => undefined);
 }
 
-function SourceLoading() {
-  return <StageColumns stage={<SourceDeskSkeleton />} title={<div className="h-4 w-20 rounded-lg bg-foreground/10" />}
+function StageLoading({ source = false }: { source?: boolean }) {
+  return <StageColumns stage={source ? <SourceDeskSkeleton /> : <ShotsStageSkeleton />} title={<div className="h-4 w-20 rounded-lg bg-foreground/10" />}
     inspector={<InspectorScroll><InspectorSkeleton /></InspectorScroll>} />;
 }
 
@@ -71,8 +70,9 @@ const STAGE_MOUNTS: Record<StudioStage, StageMount> = {
   script: { stage: () => <ScriptEditor />, inspector: () => <InspectorScroll><ScriptOutlineInspector /></InspectorScroll>, title: () => <ScriptOutlineTitle /> },
   shots: { stage: () => <ShotsStage />, inspector: () => <ShotInspector />, title: () => <ShotInspectorTitle /> },
   edit: {
-    stage: () => <EditStage />,
-    inspector: () => <EpisodeOnly><InspectorScroll><EditInspector /></InspectorScroll></EpisodeOnly>,
+    stage: () => <EditStageBody />,
+    title: () => <EpisodeOnly><EditInspectorTitle /></EpisodeOnly>,
+    inspector: () => <EpisodeOnly><EditInspector /></EpisodeOnly>,
     bin: () => <EpisodeOnly><EditBin /></EpisodeOnly>,
   },
 };
@@ -124,12 +124,16 @@ export function StudioWorkArea() {
       <div data-testid="studio-workarea" className="relative flex min-h-0 min-w-0 flex-col gap-(--studio-gap)">
         <StudioTopBar />
         {location.view === "settings" ? (
-          <StudioProjectSettings key={location.project} />
+          <Suspense fallback={<ProjectSettingsSkeleton />}><StudioProjectSettings key={location.project} /></Suspense>
         ) : location.view === "source" ? (
-          <Suspense fallback={<SourceLoading />}><SourceWorkspace /></Suspense>
+          <Suspense fallback={<StageLoading source />}><SourceWorkspace /></Suspense>
+        ) : location.view === "workbench" && location.episode === null ? (
+          <StageLoading />
+        ) : location.view === "assets" ? (
+          <AssetStage>{(stage, inspector) => <StageColumns stage={stage} inspector={inspector} />}</AssetStage>
         ) : (
           <StageScope>
-            <StageColumns stage={location.episode !== null ? mount.stage() : <SourceDeskSkeleton />} bin={mount.bin?.()}
+            <StageColumns stage={mount.stage()} bin={mount.bin?.()}
               title={mount.title?.()} inspector={mount.inspector()} />
           </StageScope>
         )}
@@ -143,6 +147,7 @@ function StageColumns({ stage, title, inspector, bin }: {
 }) {
   const { t } = useTranslation("dashboard");
   const { location, layout } = useStudio();
+  const edit = location.view === "workbench" && location.stage === "edit";
   const inspectorVisible = layout.inspectorPx > 0;
   const innerVars = {
     "--studio-inner": [layout.binPx ? `${layout.binPx}px` : null, "minmax(0,1fr)", inspectorVisible ? `${layout.inspectorPx}px` : null]
@@ -151,30 +156,24 @@ function StageColumns({ stage, title, inspector, bin }: {
   } as CSSProperties;
 
   return (
-    <>
-      <div style={innerVars} className="relative grid min-h-0 flex-1 grid-cols-(--studio-inner) gap-(--studio-gap)">
-        {layout.binPx > 0 && bin ? (
-          <aside
-            aria-label={t("studio_bin")}
-            data-testid="studio-bin"
-            data-state={layout.bin}
-            className="surface-island relative min-h-0 overflow-x-hidden overflow-y-auto p-2"
-          >
-            {bin}
-          </aside>
-        ) : null}
-        {inspectorVisible && !layout.inspectorDocked && <ColumnResize column="inspector" />}
-        {location.view === "assets" ? <AssetStage /> : (
-          <>
-            <main data-testid="studio-stage" data-stage-content={location.view === "source" ? "source" : location.stage} className="surface-island flex min-h-0 min-w-0 flex-col overflow-hidden">
-              {stage}
-            </main>
-            {inspectorVisible ? <Inspector title={title}>{inspector}</Inspector> : null}
-          </>
-        )}
-      </div>
-      {location.view !== "assets" && layout.mode === "drawers" && layout.inspector === "drawer" ? <InspectorOverlay title={title}>{inspector}</InspectorOverlay> : null}
-    </>
+    <div style={innerVars} className="relative grid min-h-0 flex-1 grid-cols-(--studio-inner) gap-(--studio-gap)">
+      {layout.binPx > 0 && bin ? (
+        <aside
+          aria-label={t("studio_bin")}
+          data-testid="studio-bin"
+          data-state={layout.bin}
+          className="surface-island relative min-h-0 overflow-x-hidden overflow-y-auto p-2"
+        >
+          {bin}
+        </aside>
+      ) : null}
+      {inspectorVisible && !layout.inspectorDocked && <ColumnResize column="inspector" />}
+      <main data-testid="studio-stage" data-stage-content={location.view === "workbench" ? location.stage : location.view}
+        className={edit ? "flex min-h-0 min-w-0 flex-col gap-(--studio-gap)" : "surface-island flex min-h-0 min-w-0 flex-col overflow-hidden"}>
+        {stage}
+      </main>
+      {layout.inspector !== "off" && <InspectorOverlay title={title}>{inspector}</InspectorOverlay>}
+    </div>
   );
 }
 
@@ -199,54 +198,32 @@ function InspectorHeader({ closable, title }: { closable: boolean; title?: React
   );
 }
 
-function Inspector({ children, title }: { children: ReactNode; title?: ReactNode }) {
-  const { t } = useTranslation("dashboard");
-  const { layout } = useStudio();
-  return (
-    <aside
-      aria-label={t("studio_inspector")}
-      data-testid="studio-inspector"
-      className="surface-island flex min-h-0 min-w-0 flex-col overflow-hidden"
-    >
-      <InspectorHeader closable={layout.inspectorDocked} title={title} />
-      <div className="flex min-h-0 flex-1 flex-col">{children}</div>
-    </aside>
-  );
-}
-
-/** 视口 < 1180：检查器覆盖在舞台右侧，打开时不推开其他栏。 */
 function InspectorOverlay({ children, title }: { children: ReactNode; title?: ReactNode }) {
   const { t } = useTranslation("dashboard");
-  const { layout } = useStudio();
-  const open = useStudioStore((s) => s.inspectorDrawerOpen);
-  if (!open) return null;
+  const { layout, location } = useStudio();
+  const isAsset = location.view === "assets";
+  const open = useStudioStore(s => s.inspectorDrawerOpen);
+  const overlay = layout.mode === "drawers";
+  const closed = layout.inspector === "drawer" && !open;
+  const { panel, shown, closing } = useInspectorPresence<boolean, HTMLElement>(closed ? null : true);
+  // 资产编辑单元持有未提交的草稿，收起时隐藏，切换选择才卸载。
+  if (!shown && !isAsset) return null;
   return (
     <aside
+      ref={panel}
       aria-label={t("studio_inspector")}
       data-testid="studio-inspector"
-      data-studio-drawer="inspector"
-      data-overlay="true"
-      style={{ "--studio-drawer-w": `${layout.inspectorDrawerPx}px` } as CSSProperties}
-      className="surface-island absolute inset-y-(--studio-gap) right-(--studio-gap) z-10 flex w-(--studio-drawer-w) flex-col overflow-hidden shadow-overlay"
+      data-asset={isAsset && location.selection?.kind === "asset" ? `${location.selection.asset_type}/${location.selection.asset_id}` : undefined}
+      data-studio-drawer={overlay ? "inspector" : undefined}
+      data-overlay={overlay || undefined}
+      data-closing={closing || undefined}
+      inert={closed}
+      aria-hidden={closed || undefined}
+      style={overlay ? { "--studio-drawer-w": `${layout.inspectorDrawerPx}px` } as CSSProperties : undefined}
+      className={`surface-island min-h-0 min-w-0 flex-col overflow-hidden ${shown ? "flex" : "hidden"} ${overlay ? "sg-inspector-slide absolute inset-y-(--studio-gap) right-(--studio-gap) z-10 w-(--studio-drawer-w) shadow-overlay" : ""}`}
     >
-      <InspectorHeader closable title={title} />
+      <InspectorHeader closable={layout.inspectorDocked || overlay} title={title} />
       <div className="flex min-h-0 flex-1 flex-col">{children}</div>
     </aside>
-  );
-}
-
-function EditStage() {
-  const { t } = useTranslation("dashboard");
-  return (
-    <>
-      <StageHeader title={t("studio_stage_edit")}>
-        <TimelinePicker />
-        <StudioExport />
-      </StageHeader>
-      <EditStageBody />
-      <div className="flex max-h-44 shrink-0 flex-col px-3 pb-3 empty:hidden">
-        <StudioFailureCanvas />
-      </div>
-    </>
   );
 }
