@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type HTMLAttributes, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { useProjectsStore } from "@/stores/projects-store";
+import { API } from "@/api";
 import { cn } from "cn";
 import { TimelineToolbar, ZOOMS } from "./TimelineToolbar";
 import { CutTransition, TrackClipVideo, TRIM_TOP, useThumbnails } from "./TrackClipVideo";
@@ -14,12 +16,14 @@ import type { PreviewPlayer } from "./usePreviewPlayer";
  * 受控四轨：视频、旁白、字幕、音乐。拖动只在本地试排（改动宽度与位置的显示），
  * 松手时把整个手势作为一批操作提交一次；Esc 或指针被系统取消时放弃，不落稿。
  */
+const FIT_PADDING_SECONDS = 1;
+
 /** 让整条时间线（另留 1 秒）放进轨道内容区可见宽度的最大缩放档；宽度未知时取中档。 */
 function fitZoom(width: number, duration: number): number {
   if (width <= 0) return 2;
   let fits = 0;
   ZOOMS.forEach((pps, index) => {
-    if ((duration + 1) * pps <= width) fits = index;
+    if ((duration + FIT_PADDING_SECONDS) * pps <= width) fits = index;
   });
   return fits;
 }
@@ -98,6 +102,7 @@ export function EditTracks({ view, player }: {
   view: EditView; player: PreviewPlayer;
 }) {
   const thumbs = useThumbnails();
+  const fingerprints = useProjectsStore((s) => s.assetFingerprints);
   const [snap, setSnap] = useState(true);
   const { t } = useTranslation("dashboard");
   const session = useEditSession();
@@ -109,7 +114,12 @@ export function EditTracks({ view, player }: {
   const measure = useCallback((node: HTMLDivElement | null) => {
     origin.current = node;
     const scroller = node?.closest<HTMLElement>('[data-testid="edit-tracks"]');
-    if (node && scroller) setTrackWidth((width) => width || scroller.clientWidth - node.offsetLeft);
+    if (!node || !scroller) return;
+    const update = () => setTrackWidth(scroller.clientWidth - node.offsetLeft);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(scroller);
+    return () => observer.disconnect();
   }, []);
   const [gesture, setGesture] = useState<Gesture | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
@@ -146,7 +156,10 @@ export function EditTracks({ view, player }: {
   const trimShift = draggedClip?.trim && trimPreview
     ? trimPreview.source_out - trimPreview.source_in - (draggedClip.trim.source_out - draggedClip.trim.source_in)
     : 0;
-  const totalWidth = Math.max(duration + Math.max(trimShift, 0) + 4, 10) * pps;
+  // 自适应画布与选档共用尾部留白，手动缩放保留原有的拖动空间。
+  const end = duration + Math.max(trimShift, 0);
+  const canvasSeconds = manualZoom === null ? end + FIT_PADDING_SECONDS : Math.max(end + 4, 10);
+  const totalWidth = canvasSeconds * pps;
 
   const moveTarget = gesture && Math.abs(gesture.dx) >= CLICK_SLOP && moveDestination(gesture);
 
@@ -296,8 +309,8 @@ export function EditTracks({ view, player }: {
   const ticks = useMemo(() => {
     // 刻度至少相隔约 48 像素，标签不重叠：rulerStep 在 12 格内取最小的整齐间隔。
     const step = rulerStep((48 / pps) * 12);
-    return Array.from({ length: Math.floor((duration + 4) / step) + 1 }, (_, index) => index * step);
-  }, [duration, pps]);
+    return Array.from({ length: Math.floor(canvasSeconds / step) + 1 }, (_, index) => index * step);
+  }, [canvasSeconds, pps]);
 
   return (
     <section aria-label={t("edit_tracks_aria")} className="surface-island @container flex min-h-0 flex-col overflow-hidden pb-1">
@@ -332,7 +345,7 @@ export function EditTracks({ view, player }: {
             if (scrub.current?.pointer === event.pointerId) scrub.current = null;
           }}>
           <Lane className="h-7">
-            <div data-testid="edit-ruler" title={t("edit_track_ruler")} className="edit-ruler absolute inset-0 cursor-col-resize select-none">
+            <div data-testid="edit-ruler" title={t("edit_track_ruler")} className="edit-ruler absolute inset-0 cursor-col-resize overflow-hidden select-none">
               {ticks.map((tick) => (
                 <span key={tick} className="num absolute top-0.5 left-(--x) text-[11px] leading-none text-muted-foreground" style={{ "--x": `${tick * pps + (tick === 0 ? 4 : 2)}px` } as CSSProperties}>
                   {formatSeconds(tick)}s
@@ -385,7 +398,7 @@ export function EditTracks({ view, player }: {
                 onSelect={() => session.select({ kind: "clip", id: item.clip_id })}
                 className="bg-sky-500/20 text-sky-800 dark:text-sky-200"
               >
-                <TrackClipAudio seed={item.audio_path} duration={item.duration_us / 1e6} width={item.duration_us / 1e6 * pps} />
+                <TrackClipAudio url={API.getFileUrl(session.project, item.audio_path, fingerprints[item.audio_path] ?? null)} duration={item.duration_us / 1e6} width={item.duration_us / 1e6 * pps} />
               </TrackItem>
             ))}
           </Lane>
@@ -412,15 +425,18 @@ export function EditTracks({ view, player }: {
             {readout.bgm.map((item) => {
               const active = gesture && gesture.id === item.id ? bgmMoved(item, gesture.kind, gesture.dx / pps, duration) : null;
               const start = active?.start ?? item.start;
+              const audio = music.get(item.id);
               const sourceIn = active?.source_in ?? item.source_in;
               const end = Math.min(start + ((active?.source_out ?? item.source_out) - sourceIn), duration);
               return (
                 <BgmBlock
                   key={item.id}
                   item={item}
+                  url={audio && API.getFileUrl(session.project, audio.audio_path, fingerprints[audio.audio_path] ?? null)}
+                  sourceIn={sourceIn}
                   duration={end - start}
-                  fadeIn={(music.get(item.id)?.fade_in_us ?? item.fade_in * 1e6) / 1e6}
-                  fadeOut={(music.get(item.id)?.fade_out_us ?? item.fade_out * 1e6) / 1e6}
+                  fadeIn={(audio?.fade_in_us ?? item.fade_in * 1e6) / 1e6}
+                  fadeOut={(audio?.fade_out_us ?? item.fade_out * 1e6) / 1e6}
                   left={start * pps}
                   width={(end - start) * pps}
                   selected={selected?.kind === "bgm" && selected.id === item.id}
@@ -555,7 +571,7 @@ function ClipBlock({
 }
 
 function BgmBlock({
-  item, fadeIn, fadeOut, duration,
+  item, url, sourceIn, fadeIn, fadeOut, duration,
   left,
   width,
   selected,
@@ -566,7 +582,7 @@ function BgmBlock({
   onTrimOut,
   handlers,
 }: {
-  item: EditBgmClip; fadeIn: number; fadeOut: number; duration: number;
+  item: EditBgmClip; url?: string; sourceIn: number; fadeIn: number; fadeOut: number; duration: number;
   left: number;
   width: number;
   selected: boolean;
@@ -595,7 +611,7 @@ function BgmBlock({
       )}
       style={{ "--x": `${left}px`, "--w": `${blockWidth(width)}px` } as CSSProperties}
     >
-      <TrackClipAudio seed={item.bgm_id} width={width} duration={duration} fadeIn={fadeIn} fadeOut={fadeOut} />
+      <TrackClipAudio url={url} sourceIn={sourceIn} width={width} duration={duration} fadeIn={fadeIn} fadeOut={fadeOut} />
       <span className="pointer-events-none relative mx-2 min-w-0 truncate rounded bg-card/85 px-1.5">{item.name || t("edit_track_music")}</span>
       {editable && width >= HANDLE_THRESHOLD && item.source_duration !== null && item.source_duration > MIN_BGM ? (
         <>
