@@ -14,6 +14,7 @@ import type {
   QueuedMessageAction,
   SkillInfo,
   CliEngineStatus,
+  CliJob,
   CliStatusListResponse,
   CreateMcpServerRequest,
   DiscoveredMcpServer,
@@ -26,12 +27,11 @@ import type {
 } from "@/types";
 import type {
   AgentMemoryOverview,
+  MemoryFact, MemoryInput, MemoryOverview,
   AgentMemoryScope,
-  AgentMemorySearchResponse,
 } from "@/types/agent/agent-memory";
 import type {
   AccountLimitsResponse,
-  AcpRegistryInstallResponse,
   AcpRegistryResponse,
   Agent,
   AgentModelOptionsResponse,
@@ -91,6 +91,30 @@ function isActiveAgentSession(value: unknown): value is ActiveAgentSession {
 }
 
 export const agentApi = {
+  async getMemoryFacts(scope: AgentMemoryScope, options: { signal?: AbortSignal; q?: string } = {}): Promise<MemoryOverview> {
+    const query = options.q ? `?q=${encodeURIComponent(options.q)}` : "";
+    return apiTransport.request(`${agentMemoryBase(scope)}/facts${query}`, { signal: options.signal });
+  },
+
+  async setMemoryEnabled(scope: AgentMemoryScope, enabled: boolean): Promise<MemoryOverview> {
+    return apiTransport.request(`${agentMemoryBase(scope)}/settings`, {
+      method: "PUT", body: JSON.stringify({ enabled }),
+    });
+  },
+
+  async saveMemoryFact(scope: AgentMemoryScope, input: MemoryInput, id?: string): Promise<MemoryFact> {
+    const path = `${agentMemoryBase(scope)}/facts${id ? "/" + encodeURIComponent(id) : ""}`;
+    return apiTransport.request(path, { method: id ? "PUT" : "POST", body: JSON.stringify(input) });
+  },
+
+  async deleteMemoryFact(scope: AgentMemoryScope, id: string): Promise<{ archived: string }> {
+    return apiTransport.request(`${agentMemoryBase(scope)}/facts/${encodeURIComponent(id)}`, { method: "DELETE" });
+  },
+
+  async revertMemoryFact(scope: AgentMemoryScope, id: string, action: "restore" | "undo"): Promise<MemoryFact> {
+    return apiTransport.request(`${agentMemoryBase(scope)}/facts/${encodeURIComponent(id)}/${action}`, { method: "POST" });
+  },
+
   async getAgentMemory(
     scope: AgentMemoryScope,
     options: { signal?: AbortSignal } = {}
@@ -109,54 +133,8 @@ export const agentApi = {
     return response.text();
   },
 
-  async saveAgentMemoryFile(
-    scope: AgentMemoryScope,
-    filename: string,
-    content: string
-  ): Promise<{ name: string }> {
-    const url = `${agentMemoryBase(scope)}/files/${encodeURIComponent(filename)}`;
-    const response = await fetch(
-      `${API_BASE}${url}`,
-      withAuth({
-        method: "PUT",
-        headers: { "Content-Type": "text/plain" },
-        body: content,
-      })
-    );
-    await throwIfNotOk(response, i18n.t("errors:memory_file_save_failed"));
-    return response.json() as Promise<{ name: string }>;
-  },
-
-  async deleteAgentMemoryFile(
-    scope: AgentMemoryScope,
-    filename: string
-  ): Promise<{ name: string }> {
-    return apiTransport.request(`${agentMemoryBase(scope)}/files/${encodeURIComponent(filename)}`, {
-      method: "DELETE",
-    });
-  },
-
   async clearAgentMemory(scope: AgentMemoryScope): Promise<{ cleared: boolean }> {
     return apiTransport.request(`${agentMemoryBase(scope)}/clear`, { method: "POST" });
-  },
-
-  async searchAgentMemory(
-    scope: AgentMemoryScope,
-    query: string,
-    options: { limit?: number; rebuild?: boolean; signal?: AbortSignal } = {}
-  ): Promise<AgentMemorySearchResponse> {
-    const params = new URLSearchParams({ q: query });
-    if (options.limit !== undefined) params.set("limit", String(options.limit));
-    if (options.rebuild) params.set("rebuild", "true");
-    return apiTransport.request(`${agentMemoryBase(scope)}/search?${params.toString()}`, {
-      signal: options.signal,
-    });
-  },
-
-  async rebuildAgentMemoryIndex(
-    scope: AgentMemoryScope
-  ): Promise<{ rebuilt: boolean; indexed_files: number }> {
-    return apiTransport.request(`${agentMemoryBase(scope)}/rebuild-index`, { method: "POST" });
   },
 
   /** 跨项目运行中或等你确认的会话，供大厅顶栏胶囊直达。 */
@@ -410,16 +388,6 @@ export const agentApi = {
     return apiTransport.request(`/agent/acp/registry${query}`, { signal: options.signal });
   },
 
-  async installAcpRegistryEntry(
-    entryId: string,
-    payload: { confirmed: boolean; version?: string | null },
-  ): Promise<AcpRegistryInstallResponse> {
-    return apiTransport.request(`/agent/acp/registry/${encodeURIComponent(entryId)}/install`, {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-  },
-
   async listAgentEngines(options: { signal?: AbortSignal } = {}): Promise<{ engines: EngineCapabilities[] }> {
     return apiTransport.request("/agent/engines", { signal: options.signal });
   },
@@ -460,10 +428,6 @@ export const agentApi = {
       method: "PATCH",
       body: JSON.stringify(data),
     });
-  },
-
-  async cloneAgent(id: number): Promise<Agent> {
-    return apiTransport.request(`/agent/agents/${id}/clone`, { method: "POST" });
   },
 
   async deleteAgent(id: number): Promise<void> {
@@ -563,6 +527,18 @@ export const agentApi = {
 
   async listAgentCliStatuses(options: { signal?: AbortSignal } = {}): Promise<CliStatusListResponse> {
     return apiTransport.request("/agent/cli/status", { signal: options.signal });
+  },
+
+  async startAgentCliJob(engine: string, action: CliJob["action"]): Promise<CliJob> {
+    return apiTransport.request(`/agent/cli/${encodeURIComponent(engine)}/jobs/${action}`, { method: "POST" });
+  },
+
+  async getAgentCliJob(engine: string, signal: AbortSignal): Promise<CliJob | null> {
+    return apiTransport.request(`/agent/cli/${encodeURIComponent(engine)}/job`, { signal });
+  },
+
+  async cancelAgentCliJob(engine: string, id: string): Promise<CliJob> {
+    return apiTransport.request(`/agent/cli/${encodeURIComponent(engine)}/jobs/${encodeURIComponent(id)}`, { method: "DELETE" });
   },
 
   async setAgentCliPath(engineKind: string, cliPath: string | null): Promise<CliEngineStatus> {

@@ -8,6 +8,7 @@ COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml 
 RUN pnpm install --frozen-lockfile
 
 COPY frontend/ ./
+COPY desktop/src/shared/desktop-bridge.ts /build/desktop/src/shared/desktop-bridge.ts
 RUN pnpm build
 
 FROM python:3.14-slim AS production
@@ -19,6 +20,9 @@ RUN echo "apt refresh: ${APT_REFRESH}" \
     && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    bash \
+    tar \
+    gzip \
     ca-certificates \
     curl \
     git \

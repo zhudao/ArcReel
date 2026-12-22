@@ -257,6 +257,7 @@ async def test_direct_model_choices_round_trip_and_switch(agent_config_client, a
     options = (await client.get(f"{base}/model-options")).json()
     assert len(options["agents"]) == 1
     assert options["agents"][0]["models"] == ["first", "second"]
+    assert options["direct_model_efforts"]["second"] == ["low", "medium", "high"]
     switched = await client.put(f"{base}/session-defaults", json={"agent_id": conn["id"], "model": "second"})
     assert switched.status_code == 200, switched.text
     assert switched.json()["model"] == "second"
@@ -265,7 +266,9 @@ async def test_direct_model_choices_round_trip_and_switch(agent_config_client, a
     assert (updated["model"], updated["models"]) == ("second", ["third"])
     updated = (await client.patch(url, json={"model": None})).json()
     assert (updated["model"], updated["models"]) == (None, ["third"])
-    assert (await client.patch(url, json={"models": None})).json()["models"] is None
+    assert (await client.patch(url, json={"models": None, "model": "kimi-k3-256k"})).json()["models"] is None
+    options = (await client.get(f"{base}/model-options")).json()
+    assert options["direct_model_efforts"]["kimi-k3-256k"] == ["low", "high", "max"]
     assert (await client.get(f"{base}/agents")).json()["agents"][0]["models"] is None
 
 
@@ -818,3 +821,32 @@ async def test_disconnect_closes_live_session(agent_config_app, agent_config_cli
     assert disconnected.is_set()
     assert stopped.is_set()
     assert not driver.opened_specs[0].project_cwd.exists()
+
+
+@pytest.mark.parametrize("body", [{}, {"mode": "browser"}, {"mode": "remote_callback"}])
+async def test_web_login_always_returns_link_without_opening_host_browser(agent_config_app, agent_config_client, body):
+    registry = DriverRegistry({"claude_code": FakeEngineDriver(engine_kind="claude_code")})
+    agent_config_app.dependency_overrides[agent_config.get_driver_registry] = lambda: registry
+    login = await agent_config_client.post("/api/v1/agent/oauth/login", json=body)
+    assert login.status_code == 200
+    assert login.json()["mode"] == "remote_callback"
+    assert login.json()["authorize_url"].startswith("https://claude.ai/")
+    assert login.json()["status"] == "pending"
+
+
+async def test_invalid_web_callback_and_expired_login_are_actionable(agent_config_app, agent_config_client):
+    class RejectCallback(FakeEngineDriver):
+        async def complete_oauth_callback(self, *args, **kwargs):
+            raise ValueError("Do not expose pasted code or raw driver output")
+
+        async def poll_oauth_login(self, login_id):
+            raise KeyError(login_id)
+
+    registry = DriverRegistry({"claude_code": RejectCallback(engine_kind="claude_code")})
+    agent_config_app.dependency_overrides[agent_config.get_driver_registry] = lambda: registry
+    base = "/api/v1/agent/oauth/login/expired"
+    invalid = await agent_config_client.post(f"{base}/callback", json={"code": "invalid-code"})
+    assert invalid.status_code == 422
+    assert "Do not expose" not in invalid.text
+    assert "invalid-code" not in invalid.text
+    assert (await agent_config_client.get(base)).status_code == 404

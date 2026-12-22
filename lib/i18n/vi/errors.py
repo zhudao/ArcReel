@@ -1,4 +1,6 @@
 MESSAGES = {
+    "agent_login_expired": "Phiên đăng nhập đã hết hạn. Hãy lấy liên kết ủy quyền mới.",
+    "agent_callback_invalid": "Kiểm tra xem URL chuyển hướng hoặc mã có đầy đủ và thuộc phiên đăng nhập này không.",
     "cli_operation_failed": "Thao tác CLI thất bại. Hãy xem chi tiết chẩn đoán.",
     "cli_operation_timeout": "Thao tác CLI đã hết thời gian chờ. Hãy thử lại.",
     "cli_operation_cancelled": "Thao tác CLI đã bị hủy.",
@@ -687,6 +689,10 @@ MESSAGES = {
     "project_config_invalid": "Cấu hình dự án không hợp lệ; hãy kiểm tra tham số và thử lại",
     "invalid_discovery_format": "Định dạng khám phá mô hình không được hỗ trợ: {discovery_format}",
     "request_invalid": "Yêu cầu không hợp lệ, vui lòng kiểm tra và thử lại",
+    "memory_not_found": "Không tìm thấy ghi nhớ",
+    "memory_legacy_read_only": "Bộ nhớ hiện dùng các mục có cấu trúc. Tệp Markdown cũ chỉ cho phép đọc. Hãy dùng /facts để quản lý bộ nhớ.",
+    "memory_no_revision": "Không có thay đổi để hoàn tác",
+    "memory_duplicate": "Nội dung này đã được ghi nhớ",
     "memory_invalid_filename": "Tên tệp ký ức '{filename}' không hợp lệ: chỉ cho phép tệp .md ở thư mục gốc",
     "memory_file_not_found": "Tệp ký ức '{filename}' không tồn tại",
     "memory_file_too_large": "Tệp ký ức '{filename}' vượt quá giới hạn kích thước (tối đa {limit_kib} KiB)",

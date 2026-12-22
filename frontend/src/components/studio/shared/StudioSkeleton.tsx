@@ -1,3 +1,4 @@
+import { useGlobalShellClass, useTopBarChrome, useWindowChrome } from "@/desktop/host";
 import type { AssetSheetType } from "@/types";
 import { assetAspect, assetGrid } from "../assets/model/asset-type-icons";
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
@@ -39,6 +40,25 @@ function Paragraphs() {
   </div>;
 }
 
+export function MemorySkeleton() {
+  return <Skeleton className="flex h-full flex-col gap-5 overflow-hidden">
+    <div className="surface-island flex items-center gap-4 p-5">
+      <Bar className="size-10 shrink-0 rounded-xl" />
+      <div className="flex-1 space-y-3"><Bar className="h-4 w-24" /><Bar className="h-3 w-3/4" /></div>
+      <Bar className="h-5 w-9 rounded-full" />
+    </div>
+    <div className="space-y-3">
+      <div className="flex gap-3"><Bar className="h-9 flex-1" /><Bar className="h-9 w-28" /></div>
+      <Bar className="h-8 w-2/3" />
+      {[1, 2, 3, 4].map(row => (
+        <div key={row} className="surface-island flex items-center gap-3 p-4">
+          <Bar className="h-6 w-12" /><Bar className="h-4 w-1/2" /><Bar className="ml-auto h-7 w-24" />
+        </div>
+      ))}
+    </div>
+  </Skeleton>;
+}
+
 export function EpisodeSourceSkeleton() {
   return <Skeleton className="space-y-5 p-4">
     <Bar className="h-10 w-full" />
@@ -72,8 +92,9 @@ export function InspectorSkeleton() {
   </div>;
 }
 
-function TopBar() {
-  return <div className="glass-surface sg-topbar flex h-[52px] shrink-0 items-center justify-between gap-4 rounded-[1.125rem] px-4">
+function TopBar({ global = false }: { global?: boolean }) {
+  const chrome = useTopBarChrome(global ? "global" : "studio");
+  return <div {...chrome} className={`sg-topbar flex shrink-0 items-center justify-between gap-4 px-4 ${chrome.className}`}>
     <Bar className="h-4 w-28" /><Bar className="h-9 w-1/3 rounded-full" /><Bar className="h-7 w-24" />
   </div>;
 }
@@ -143,10 +164,11 @@ function StageSkeleton({ stage, stagePx }: { stagePx: number; stage: StudioStage
 
 export function StudioWorkbenchSkeleton({ location }: { location: StudioLocation }) {
   const layout = useStudioLayout(location);
+  const chrome = useWindowChrome();
   const stage = location.view === "workbench" ? location.episode === null ? "shots" : location.stage : location.view;
-  return <div className="surface-canvas flex h-dvh gap-(--studio-gap) overflow-hidden p-(--studio-gap)"
-    style={{ "--studio-gap": `${layout.gap}px` } as CSSProperties}>
-    <div style={{ width: layout.sidebarPx }} className="surface-island shrink-0 space-y-6 overflow-hidden p-3">
+  const body = <>
+    <div style={{ width: layout.sidebarPx }}
+      className="surface-island shrink-0 space-y-6 overflow-hidden p-3">
       <Bar className="h-10 w-full" />
       {["w-3/4", "w-1/2", "w-2/3", "w-4/5", "w-1/3"].map(width =>
         <div key={width} className="flex items-center gap-3">
@@ -154,8 +176,8 @@ export function StudioWorkbenchSkeleton({ location }: { location: StudioLocation
         </div>)}
     </div>
     {layout.agentPx > 0 && <div className="surface-island shrink-0 p-3" style={{ width: layout.agentPx }}><Bar /></div>}
-    <div className="flex min-w-0 flex-1 flex-col gap-(--studio-gap)">
-      <TopBar />
+    <div className={`flex min-w-0 flex-1 flex-col ${chrome ? "gap-0" : "gap-(--studio-gap)"}`}>
+      {chrome === null && <TopBar />}
       {stage === "materials" ? <MaterialLibrarySkeleton /> : stage === "settings" ? <ProjectSettingsSkeleton /> : (
         <div className="flex min-h-0 flex-1 gap-(--studio-gap)">
           {layout.binPx > 0 && <div className="surface-island shrink-0 space-y-2 overflow-hidden p-2" style={{ width: layout.binPx }}>
@@ -171,6 +193,17 @@ export function StudioWorkbenchSkeleton({ location }: { location: StudioLocation
         </div>
       )}
     </div>
+  </>;
+  if (chrome) {
+    return <div className="surface-canvas flex h-dvh flex-col gap-0 overflow-hidden px-(--studio-gap) pb-(--studio-gap) pt-0"
+      style={{ "--studio-gap": `${layout.gap}px` } as CSSProperties}>
+      <TopBar />
+      <div className="flex min-h-0 flex-1 gap-(--studio-gap)">{body}</div>
+    </div>;
+  }
+  return <div className="surface-canvas flex h-dvh gap-(--studio-gap) overflow-hidden p-(--studio-gap)"
+    style={{ "--studio-gap": `${layout.gap}px` } as CSSProperties}>
+    {body}
   </div>;
 }
 
@@ -402,8 +435,8 @@ export function GlobalBodySkeleton({ assets, settings }: { assets?: boolean; set
 }
 
 export function StudioLobbySkeleton({ assets, settings }: { assets?: boolean; settings?: boolean }) {
-  return <div className="surface-canvas flex h-dvh flex-col gap-2 overflow-hidden p-2">
-    <TopBar />
+  return <div className={useGlobalShellClass()}>
+    <TopBar global />
     <GlobalBodySkeleton assets={assets} settings={settings} />
   </div>;
 }
@@ -432,6 +465,47 @@ export function HistorySkeleton() {
       <div className="p-4"><ScriptCardsSkeleton diff /></div>
     </div>
   </div>;
+}
+
+export function AgentSettingsSkeleton() {
+  return <Skeleton className="mx-auto flex w-full max-w-5xl flex-col gap-5">
+    <div>
+      <div className="mb-3 flex h-7 items-center"><Bar className="h-5 w-20" /></div>
+      <div className="surface-raised divide-y divide-border/60 ring-1 ring-border/60">
+        {["h-8 w-48", "h-[calc(2.5rem+6px)] w-64"].map(size => (
+          <div key={size} className="flex flex-col gap-3 p-4 @3xl/page:flex-row @3xl/page:items-center @3xl/page:justify-between">
+            <div className="flex h-10 min-w-0 flex-col justify-center gap-2 @3xl/page:flex-1">
+              <Bar className="h-3.5 w-24" /><Bar className="h-3 w-2/3" />
+            </div>
+            <Bar className={`max-w-full ${size}`} />
+          </div>
+        ))}
+      </div>
+    </div>
+    <div className="flex items-center justify-between"><Bar className="h-5 w-28" /><Bar className="h-8 w-28" /></div>
+    <div className="grid grid-cols-1 gap-4 @2xl/page:grid-cols-2">
+      {[0, 1].map(id => <div key={id} className="surface-raised space-y-4 p-4 ring-1 ring-border/60">
+        <div className="flex h-11 items-center gap-3">
+          <Bar className="size-9" />
+          <div className="flex-1 space-y-2"><Bar className="h-4 w-1/3" /><Bar className="h-3 w-1/2" /></div>
+        </div>
+        <div className="flex items-center justify-between"><Bar className="h-3 w-1/3" /><Bar className="h-7 w-28" /></div>
+      </div>)}
+    </div>
+  </Skeleton>;
+}
+
+export function McpServersSkeleton() {
+  return <Skeleton className="surface-raised flex items-center justify-between gap-3 p-4 ring-1 ring-border/60">
+    <div className="flex h-11.5 flex-1 flex-col justify-center gap-2">
+      <Bar className="h-4 w-1/3" /><Bar className="h-3 w-2/3" />
+    </div>
+    <Bar className="h-6 w-36 max-w-1/3" />
+  </Skeleton>;
+}
+
+export function AgentActivitySkeleton() {
+  return <Bar className="size-3 shrink-0" />;
 }
 
 export function AgentTranscriptSkeleton() {

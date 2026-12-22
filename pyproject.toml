@@ -48,6 +48,7 @@ dependencies = [
     "boto3>=1.44.13",
     "botocore>=1.44.13",
     "tzdata>=2025.2 ; sys_platform == 'win32'",
+    "psutil>=7.2.2",
 ]
 
 [dependency-groups]
@@ -56,7 +57,6 @@ dev = [
     "pytest-asyncio>=1.3.0",
     "pytest-cov>=7.0.0",
     "ruff>=0.16.0",
-    "pre-commit>=4.0.0",
     "python-docx>=1.2.0",
     "basedpyright>=1.39.4",
     "import-linter>=2.13",
@@ -69,7 +69,6 @@ dev = [
     "time-machine>=3.6.0",
     "hypothesis>=6.170.17",
     "coverage>=7.15.4",
-    "psutil>=7.2.2",
 ]
 
 [tool.uv.workspace]
@@ -250,7 +249,7 @@ layers = [
 
 [tool.deptry]
 exclude = ["venv", "\\.venv", "\\.direnv", "\\.git", "setup\\.py", "\\.worktrees", "\\.claude/worktrees"]
-known_first_party = ["lib", "server", "alembic", "scripts", "tests"]
+known_first_party = ["desktop", "lib", "server", "alembic", "scripts", "tests"]
 
 [tool.deptry.per_rule_ignores]
 DEP002 = [
@@ -263,7 +262,6 @@ DEP002 = [
     "pytest-testmon",   # pytest 插件，经 entry point 加载；按改动选测试，用法见 docs/agents/testing.md
 ]
 DEP004 = [
-    "psutil",
     "anyio",
     "pytest",
     "coverage",
@@ -314,7 +312,7 @@ extend-immutable-calls = [
 ]
 
 [tool.basedpyright]
-include = ["lib", "server", "alembic", "tests", "scripts", "packages/arcreel-market-core/src", "packages/arcreel-market-core/tests", "packages/arcreel-catalog-core/src", "packages/arcreel-catalog-core/tests"]
+include = ["lib", "server", "alembic", "tests", "scripts", "desktop/scripts", "packages/arcreel-market-core/src", "packages/arcreel-market-core/tests", "packages/arcreel-catalog-core/src", "packages/arcreel-catalog-core/tests"]
 exclude = [
     "**/__pycache__",
     ".venv",

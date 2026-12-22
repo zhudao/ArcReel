@@ -54,6 +54,7 @@ export interface AgentProviderGroup {
 export interface AgentModelOptionsResponse {
   agents: Agent[];
   provider_groups: AgentProviderGroup[];
+  direct_model_efforts?: Record<string, ReasoningEffort[]>;
   /** 收藏键：agent:<ID>[:<模型>]。 */
   favorites?: string[];
 }
@@ -199,12 +200,4 @@ export interface AcpRegistryEntry {
 export interface AcpRegistryResponse {
   entries: AcpRegistryEntry[];
   source?: "official" | "cache" | "builtin";
-}
-
-export interface AcpRegistryInstallResponse {
-  entry_id: string;
-  status: "queued" | "manual_confirmed";
-  job_id: string | null;
-  install_hint: string;
-  allow_silent_auto_update: boolean;
 }

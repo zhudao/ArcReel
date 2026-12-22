@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal, NoReturn
 
+import httpx2
 from anyio import CancelScope
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
@@ -217,6 +218,7 @@ class AgentListResponse(BaseModel):
 
 class AgentModelOptionsResponse(BaseModel):
     agents: list[AgentResponse]
+    direct_model_efforts: dict[str, list[ReasoningEffort]]
     provider_groups: list[AgentProviderGroupResponse]
     favorites: list[str] = Field(default_factory=list)
 
@@ -252,7 +254,18 @@ async def get_agent_model_options(
         enabled_drivers=registry.engine_kinds,
         locale=locale,
     )
+    direct_models = {
+        model
+        for item in options.agents
+        if not item.agent.provider_id
+        for model in (*item.eligible_models, item.agent.model)
+        if model
+    }
     return AgentModelOptionsResponse(
+        direct_model_efforts={
+            model: list(evaluate_agent_model_capability(model=model).allowed_reasoning_efforts)
+            for model in sorted(direct_models)
+        },
         agents=[_agent_response(item) for item in options.agents],
         provider_groups=[
             AgentProviderGroupResponse(
@@ -960,7 +973,7 @@ async def set_default_agent(
 
 class StartOAuthLoginRequest(BaseModel):
     engine_kind: str = "claude_code"
-    mode: Literal["browser", "remote_callback"] = "browser"
+    mode: Literal["browser", "remote_callback"] = "remote_callback"
     cli_path: str | None = None
     cli_args: list[str] | None = None
     state_dir: str | None = None
@@ -1002,7 +1015,8 @@ async def start_oauth_login(
         driver = registry.require(body.engine_kind)
         with _cli_path_errors_as_422(_t):
             return await driver.start_oauth_login(
-                mode=body.mode,
+                # The web client owns navigation even on loopback (Docker can also look local).
+                mode="remote_callback",
                 cli_path=validated_cli_path or cli_paths.get(body.engine_kind),
                 state_dir=state_dir,
             )
@@ -1010,7 +1024,7 @@ async def start_oauth_login(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@router.get("/oauth/login/{login_id}", response_model=OAuthLoginStart)
+@router.get("/oauth/login/{login_id}", response_model=OAuthLoginStart, dependencies=[Depends(reject_embedded_agent)])
 async def poll_oauth_login(
     registry: RegistryDep,
     login_id: str,
@@ -1019,8 +1033,8 @@ async def poll_oauth_login(
     try:
         driver = registry.require(engine_kind)
         return await driver.poll_oauth_login(login_id)
-    except EngineError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (KeyError, EngineError) as exc:
+        raise NotFoundError("agent_login_expired") from exc
 
 
 @router.post(
@@ -1038,8 +1052,10 @@ async def complete_oauth_callback(
             callback_url=body.callback_url,
             code=body.code,
         )
-    except EngineError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise NotFoundError("agent_login_expired") from exc
+    except (EngineError, ValueError, httpx2.HTTPError, OSError) as exc:
+        raise UnprocessableError("agent_callback_invalid") from exc
 
 
 class ConnectionLimitsEntry(BaseModel):

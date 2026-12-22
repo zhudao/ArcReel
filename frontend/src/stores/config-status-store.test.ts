@@ -15,8 +15,6 @@ function makeConfigResponse(overrides?: Partial<GetSystemConfigResponse["setting
       video_generate_audio: true,
       video_poll_timeout_seconds: 3600,
       agent_configured: false,
-      agent_session_cleanup_delay_seconds: 300,
-      agent_max_concurrent_sessions: 5,
       ...overrides,
     },
     options: {
@@ -51,6 +49,7 @@ describe("config-status-store", () => {
     useConfigStatusStore.setState(useConfigStatusStore.getInitialState(), true);
     useEndpointCatalogStore.setState(useEndpointCatalogStore.getInitialState(), true);
     vi.restoreAllMocks();
+    vi.spyOn(API, "getAutoBackends").mockResolvedValue({ t2i: null, i2i: null, i2v: null, r2v: null, text: "gemini/text" });
     vi.spyOn(API, "getSystemConfig").mockResolvedValue(makeConfigResponse());
   });
 

@@ -1,4 +1,6 @@
 MESSAGES = {
+    "agent_login_expired": "Sign-in expired. Get a new authorization link.",
+    "agent_callback_invalid": "Check that the callback URL or code is complete and belongs to this sign-in.",
     "cli_operation_failed": "The CLI operation failed. Check the diagnostic details.",
     "cli_operation_timeout": "The CLI operation timed out. Try again.",
     "cli_operation_cancelled": "The CLI operation was cancelled.",
@@ -685,6 +687,10 @@ MESSAGES = {
     "project_config_invalid": "Invalid project configuration; check the parameters and retry",
     "invalid_discovery_format": "Unsupported model discovery format: {discovery_format}",
     "request_invalid": "Invalid request, please check and retry",
+    "memory_not_found": "Memory not found",
+    "memory_legacy_read_only": "Memory now uses structured facts. Legacy Markdown files are read-only. Use /facts to manage memory.",
+    "memory_no_revision": "No revision to undo",
+    "memory_duplicate": "A memory with this text already exists",
     "memory_invalid_filename": "Invalid memory file name '{filename}': only top-level .md files are allowed",
     "memory_file_not_found": "Memory file '{filename}' does not exist",
     "memory_file_too_large": "Memory file '{filename}' exceeds the size limit (max {limit_kib} KiB)",

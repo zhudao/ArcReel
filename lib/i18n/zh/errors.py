@@ -1,4 +1,6 @@
 MESSAGES = {
+    "agent_login_expired": "登录已过期，请重新获取授权链接",
+    "agent_callback_invalid": "无法完成登录。请检查回调地址或授权码，确认来自本次登录。",
     "cli_operation_failed": "CLI 操作失败，请查看诊断详情",
     "cli_operation_timeout": "CLI 操作超时，请重试",
     "cli_operation_cancelled": "CLI 操作已取消",
@@ -636,6 +638,10 @@ MESSAGES = {
     "project_config_invalid": "项目配置无效，请检查参数后重试",
     "invalid_discovery_format": "不支持的模型发现格式：{discovery_format}",
     "request_invalid": "请求无效，请检查后重试",
+    "memory_not_found": "未找到这条记忆",
+    "memory_legacy_read_only": "记忆已改用结构化条目，旧 Markdown 文件只读。请通过 /facts 管理记忆。",
+    "memory_no_revision": "没有可撤销的修改",
+    "memory_duplicate": "已存在相同内容的记忆",
     "memory_invalid_filename": "记忆文件名 '{filename}' 非法：只允许目录顶层的 .md 文件",
     "memory_file_not_found": "记忆文件 '{filename}' 不存在",
     "memory_file_too_large": "记忆文件 '{filename}' 超出大小限制（最大 {limit_kib} KiB）",
