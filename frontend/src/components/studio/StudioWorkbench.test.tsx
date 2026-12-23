@@ -58,11 +58,10 @@ it("导入原文解释改编方式，按字符计数并保护未提交的稿件"
   expect(stage.getByRole("heading", { name: "导入小说或剧本" })).toBeVisible();
   expect(stage.getByRole("list", { name: "创作流程" })).toHaveTextContent("导入分集脚本分镜剪辑");
   expect(stage.getByRole("heading", { name: "从第 1 集开始" })).toBeVisible();
-  expect(stage.getByText("自动分析")).toBeVisible();
+  expect(stage.getByRole("button", { name: "手动填写" })).toBeVisible();
   expect(stage.queryByRole("button", { name: "编辑" })).not.toBeInTheDocument();
   expect(stage.queryByText(/价格未知/)).not.toBeInTheDocument();
   expect(start).toBeEnabled();
-  expect(stage.getByText("首次导入会自动生成故事设定")).toBeVisible();
   expect(stage.getByText(/由 AI 改编为脚本/)).toBeVisible();
   fireEvent.click(stage.getByRole("button", { name: "剧本" }));
   expect(stage.getByText(/台词与画外音逐字保留/)).toBeVisible();
@@ -331,7 +330,7 @@ it("待处理项与下一步合并为单一入口，选中后跳转并提供返�
     sessions: [{ id: "s1", project_name: "live", title: "修正夜景灯光", status: "idle", created_at: "", updated_at: "" }],
   });
   vi.mocked(projectsApi.getPendingItems).mockResolvedValue({ pending_items: [
-    { stage: "script", target: { kind: "episode", episode_id: 2 }, reason: "missing_script", action: "write_script", shot_number: null },
+    { stage: "script", target: { kind: "episode", episode_id: 2 }, reason: "missing_script", action: "patch_episode_script", shot_number: null },
   ] });
   const router = await openWorkbench("live/episodes/1/script");
   const session = screen.getByRole("button", { name: /修正夜景灯光/ });

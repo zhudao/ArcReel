@@ -12,6 +12,7 @@ from lib.agent.permissions import DEFAULT_PERMISSION_MODE, PermissionMode, norma
 from lib.agent.protocols import AgentCredentialType, AgentSourceKind, WireProtocol
 from lib.agent.session_config import AgentSessionConfig, save_agent_session_defaults
 from lib.db import safe_session_factory
+from lib.db.base import DEFAULT_USER_ID
 from lib.db.models.session import AgentSession
 from lib.db.repositories.session_repo import SessionRepository
 from server.agent_runtime.models import ContextUsageSnapshot, SessionMeta, SessionStatus, turn_outcome
@@ -54,7 +55,9 @@ def _dict_to_session(d: dict[str, Any]) -> SessionMeta:
     return SessionMeta(
         id=d["sdk_session_id"],
         project_name=d["project_name"],
+        user_id=d.get("user_id") or DEFAULT_USER_ID,
         title=d.get("title") or "",
+        episode_id=(d.get("handoff_metadata_json") or {}).get("episode_id"),
         status=d["status"],
         last_outcome=turn_outcome(d["status"]),
         superseded_by=d.get("superseded_by"),
@@ -99,7 +102,9 @@ class SessionMetaStore:
         project_name: str,
         session_id: str,
         *,
+        user_id: str = DEFAULT_USER_ID,
         title: str = "",
+        episode_id: int | None = None,
         fork_parent_session_id: str | None = None,
         fork_anchor_uuid: str | None = None,
         source_kind: AgentSourceKind = "direct",
@@ -123,6 +128,8 @@ class SessionMetaStore:
                 project_name=project_name,
                 session_id=session_id,
                 title=title,
+                episode_id=episode_id,
+                user_id=user_id,
                 fork_parent_session_id=fork_parent_session_id,
                 fork_anchor_uuid=fork_anchor_uuid,
                 source_kind=source_kind,
@@ -191,10 +198,10 @@ class SessionMetaStore:
             repo = SessionRepository(session)
             return await repo.update_status(session_id, status)
 
-    async def update_title(self, session_id: str, title: str) -> bool:
+    async def update_title(self, session_id: str, title: str, *, expected: str | None = None) -> bool:
         async with self._session_factory() as session:
             repo = SessionRepository(session)
-            return await repo.update_title(session_id, title)
+            return await repo.update_title(session_id, title, expected=expected)
 
     async def update_engine_binding(
         self,

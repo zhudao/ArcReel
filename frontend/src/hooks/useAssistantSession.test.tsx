@@ -114,6 +114,66 @@ describe("useAssistantSession", () => {
   });
 
   describe("timeline, streaming, and terminal lifecycle", () => {
+    it("sends the episode reference and applies a generated title on the live stream", async () => {
+      mockIdleSession();
+      const send = vi.spyOn(API, "sendAssistantMessage").mockResolvedValue({
+        status: "accepted", session_id: "session-1", entry: userEntry(0, "继续写稿"), queued_message: null,
+      });
+      const { result } = await openSession();
+      await act(async () => {
+        await result.current.sendMessage("继续写稿", undefined, undefined, 2);
+      });
+      expect(send.mock.calls[0][6]).toEqual([{ kind: "episode", episode_id: 2 }]);
+      act(() => FakeSseStream.instances.at(-1)!.emit("session_title", { session_id: "session-1", title: "雨夜" }));
+      expect(useAssistantStore.getState().sessions[0].title).toBe("雨夜");
+    });
+
+    it("keeps a streamed title when an earlier list refresh returns", async () => {
+      mockIdleSession();
+      await openSession();
+      const pending = createDeferred<{ sessions: SessionMeta[] }>();
+      vi.mocked(API.listAssistantSessions).mockReturnValueOnce(pending.promise);
+      act(() => useAssistantStore.getState().requestSessionResync("demo"));
+      act(() => FakeSseStream.instances.at(-1)!.emit("session_title", { session_id: "session-1", title: "雨夜" }));
+      await act(async () => pending.resolve({ sessions: [makeSession("session-1", "idle"), makeSession("new", "idle")] }));
+      expect(useAssistantStore.getState().sessions.map(s => s.title)).toEqual(["雨夜", "new"]);
+    });
+
+    it("immediately refreshes skills after a running turn ends", async () => {
+      mockRunningSession();
+      await openSession();
+      const skills = [{ name: "new", scope: "project" as const, description: "New", path: "" }];
+      vi.mocked(API.listAssistantSkills).mockResolvedValueOnce({ skills });
+      act(() => {
+        FakeSseStream.instances[0].emit("status", { status: "running" });
+        FakeSseStream.instances[0].emit("status", { status: "completed" });
+      });
+      expect(API.listAssistantSkills).toHaveBeenLastCalledWith("demo", expect.objectContaining({ fresh: true }));
+      await waitFor(() => expect(useAssistantStore.getState().skills).toEqual(skills));
+    });
+
+    it("restores a cached agent snapshot while refreshing and throttles focus", async () => {
+      mockIdleSession();
+      const list = vi.mocked(API.listAssistantSkills).mockImplementation(async (_, options) => ({
+        skills: [{ name: String(options?.agentId), scope: "engine", description: "", path: "" }],
+      }));
+      await openSession();
+      const config = useAssistantStore.getState().sessionConfig!;
+      const select = (agent_id: number) => useAssistantStore.getState().setSessionConfig({ ...config, agent_id });
+      await act(async () => select(1));
+      await act(async () => select(2));
+      expect(useAssistantStore.getState().skills[0].name).toBe("2");
+      list.mockReturnValueOnce(createDeferred<{ skills: SkillInfo[] }>().promise);
+      act(() => select(1));
+      expect(useAssistantStore.getState().skills[0].name).toBe("1");
+      list.mockClear();
+      act(() => useAssistantStore.getState().refreshSkills({ onFocus: true }));
+      expect(list).not.toHaveBeenCalled();
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 11_000);
+      await act(async () => useAssistantStore.getState().refreshSkills({ onFocus: true }));
+      expect(list).toHaveBeenCalledWith("demo", expect.objectContaining({ agentId: 1 }));
+    });
+
     it("loads idle session timeline from entries endpoint and opens stream after last seq", async () => {
       mockIdleSession([
         userEntry(0, "历史消息"),
@@ -197,9 +257,10 @@ describe("useAssistantSession", () => {
     await act(async () => { renderHook(() => useAssistantSession("demo")); });
     act(() => useAssistantStore.getState().requestSessionResync("demo"));
     act(() => useAssistantStore.getState().applySessionActivity({
-      project_name: "demo", session_id: "s", status: "running", attention: "approval", resumed: false,
+      project_name: "demo", session_id: "s", status: "running", attention: "approval", resumed: false, title: "审批",
     }));
     await act(async () => pending.resolve({ sessions: [s, { ...makeSession("other", "running"), attention: "question" }] }));
+    expect(useAssistantStore.getState().sessions[0].title).toBe("审批");
     expect(useAssistantStore.getState().sessions.map((row) => row.attention)).toEqual(["approval", "question"]);
     expect(useAssistantStore.getState().currentSessionId).toBeNull();
   });
@@ -296,6 +357,30 @@ describe("useAssistantSession", () => {
       expect(input()).toHaveValue(expected);
       expect(useAssistantStore.getState().composerDrafts[`demo:${id}`]?.references).toEqual(expected ? (accepted ? [] : [reference]) : undefined);
       expect(useAssistantStore.getState().composerDrafts["demo:draft"]).toBeUndefined();
+    });
+
+    it.each([
+      ["codex", "/compact", true],
+      ["codex", "/compact 保留分镜表", false],
+      ["claude_code", "/compact 保留分镜表", true],
+      ["pi", "/compact 保留分镜表", true],
+      ["acp", "/compact 保留分镜表", true],
+    ] as const)("%s routes references for %s", async (engine_kind, prompt, keep) => {
+      mockIdleSession();
+      const send = vi.spyOn(API, "sendAssistantMessage").mockResolvedValue({
+        session_id: "session-1", status: "accepted", entry: null, queued_message: null,
+      });
+      const { result } = await openSession();
+      const key = "demo:session-1";
+      const ref = { kind: "episode", episode_id: 1 } as const;
+      await act(async () => {
+        useAssistantStore.getState().setComposerReference(key, ref);
+        const state = useAssistantStore.getState();
+        state.setSessionConfig({ ...state.sessionConfig!, engine_kind });
+        await result.current.sendMessage(prompt, undefined, key);
+      });
+      expect(send.mock.calls[0][6]).toEqual(keep ? [] : [ref]);
+      expect(useAssistantStore.getState().composerDrafts[key]?.references ?? []).toEqual(keep ? [ref] : []);
     });
 
     it("reuses idempotency key on retry after failure, mints fresh key for different content, and separates startup failures", async () => {
@@ -495,6 +580,21 @@ describe("useAssistantSession", () => {
   });
 
   describe("session and project lifecycle isolation", () => {
+    it("keeps the refreshed skill list when the initial request finishes after a settings change", async () => {
+      const pending = createDeferred<{ skills: SkillInfo[] }>();
+      vi.spyOn(API, "listAssistantSkills").mockReturnValueOnce(pending.promise).mockResolvedValue({
+        skills: [{ name: "dialogue", description: "Style", scope: "global", path: "dialogue/SKILL.md" }],
+      });
+      renderHook(() => useAssistantSession("demo"));
+      act(() => useAssistantStore.setState(state => ({ skillsRevision: state.skillsRevision + 1 })));
+      await waitFor(() => expect(useAssistantStore.getState().skills[0]?.name).toBe("dialogue"));
+      await act(async () => {
+        pending.resolve({ skills: [] });
+        await pending.promise;
+      });
+      expect(useAssistantStore.getState().skills.map(skill => skill.name)).toEqual(["dialogue"]);
+    });
+
     it("resets timeline on project switch and ignores delayed sessions, skills, and loadSession responses", async () => {
       const deferredSessionsA = createDeferred<{ sessions: SessionMeta[] }>();
       const deferredSkillsA = createDeferred<{ skills: SkillInfo[] }>();

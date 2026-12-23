@@ -30,7 +30,20 @@ ArcReel Agent supports two source categories:
 
 > Unified provider API keys are injected only into the isolated session subprocess environment or session-scoped temporary config. ArcReel never writes them into the global process environment and never modifies your host CLI configuration files.
 
-You can run multiple sessions bound to different provider credentials or direct Agent connections concurrently within the same project. While a session is idle, you can switch provider models or direct connections on the same Harness, reasoning effort, and the four-level permission mode (`approval-required` < `auto-accept-edits` < `auto` < `full-access`, defaulting to `auto`) from the chat composer; to switch to a different underlying Harness, start a new session. Models you favorite in the model picker stay favorited across all sessions. If the current Harness does not support the selected permission mode, the session uses a safer mode the Harness supports, and the chat composer shows the mode in effect and why; if the Harness cannot enforce `approval-required`, the session refuses to start instead of downgrading.
+You can run several sessions in the same project. When a session is idle, use the composer to change its provider model or direct connection, reasoning effort and permission mode. Start a new session to switch Harnesses. Favorite models appear across sessions.
+
+### Session permissions {#session-permissions}
+
+Your instructions set the scope of work. The permission mode determines when the Agent needs approval. For example, "Estimate the cost without generating images" ends at the estimate even with Full access. If you request a complete episode, the Agent can continue through authorized steps.
+
+| Mode | Approval for project tools |
+| --- | --- |
+| Approval required `approval-required` | Reads run directly. Edits, generation, deletes and overwrites require approval. |
+| Auto-accept edits `auto-accept-edits` | Reads and edits run directly. Generation, deletes and overwrites require approval. |
+| Auto `auto` (default) | The Harness decides when to ask. Without native review, only deletes and overwrites require approval. |
+| Full access `full-access` | All operations run directly, including paid generation, deletes and overwrites. |
+
+The composer shows the effective mode. If your selection is unavailable, the session uses a stricter supported mode and explains why. A Harness that cannot enforce Approval required cannot start a session. Child sessions cannot exceed the parent's permissions. External `/mcp` hosts manage their own approvals.
 
 Click the model name in the composer to open the picker at the active Agent. Click a model on the right to switch. Models with the same name show their IDs. The menu between the model and permissions controls reasoning effort. The default is Medium when available, otherwise the first supported level. Models that explicitly lack reasoning support have no effort menu. Local ACP sessions use the levels reported by the program when available.
 
@@ -103,7 +116,7 @@ Every embedded session automatically mounts the built-in `arcreel` loopback Stre
 
 Both hosts show the same risk information for shared tools. MCP annotations identify read-only and destructive operations. Tool descriptions distinguish edits from paid generation. A batch takes the highest risk of its operations. The external host decides which calls to allow.
 
-If you have saved permission rules, review them after upgrading. Use `estimate_generation` to check a quote and `submit_generation` to submit a paid batch. Use `create_timeline` to start from a script and `copy_timeline` to copy an existing cut. Use `rename_timeline`, `restore_timeline_revision` and `delete_timeline` to manage timelines. Rules for the old names `generate_videos` and `manage_timeline` do not apply to these tools.
+If you have saved permission rules, review them after upgrading. Use `estimate_generation` to check a quote and `submit_generation` to submit a paid batch. Use `create_timeline` to start from a script or copy an existing cut. Use `export_timeline` for a final cut or Jianying draft. Use `manage_episode` to create or reorder episodes and `delete_episode` to delete one. Use `rename_timeline`, `restore_timeline_revision` and `delete_timeline` to manage timelines. Rules for the old names `generate_videos` and `manage_timeline` do not apply to these tools.
 
 **Settings → Agent → MCP servers** opens with **Entire instance (all projects)** selected. Changes at this scope affect all projects. To change just one project, select it in the scope menu and verify its name before adding a server or overriding an inherited switch. Session overrides apply only to the corresponding session.
 
@@ -121,3 +134,35 @@ Both switches default to on. Turning off either switch keeps saved notes but rem
 In either list, search the text or reason, filter by kind and check the source and update time. You can add or edit entries manually. **Undo edit** restores the previous version. Undo an archive immediately or restore entries later from **Archived**. Legacy Markdown files are read-only. After the initial import, maintain entries in the memory list.
 
 With memory on, the Agent checks existing notes with `memory_search`, adds or revises entries by ID with `memory_save` and archives duplicate or outdated entries by ID with `memory_forget`. Delegated sessions can only search. The startup digest fits whole entries into a 1,800-character body. All remaining entries are searchable. External `/mcp` calls require a project even for global notes. Discovery checks the global switch and calls also check the target project.
+
+## 5. Creative skills {#creative-skills}
+
+The project Agent checks progress and edits project settings directly. The workbench includes `generate-script` for writing, `generate-assets` for asset sheets, `generate-storyboard` for storyboards and video, `edit-video` for editing and export, and `adapt-custom-endpoint` for custom endpoints. External hosts also get `setup-arcreel-skills` to configure the connection.
+
+### Choose a scope {#skill-scope}
+
+Manage global skills under **Settings → Agent → Skills**. Under **Project settings → Skills**, create a project skill or disable a version for that project. When names match, an enabled project skill takes priority, followed by the global and built-in versions. A project cannot enable a globally disabled version.
+
+Select **New skill**, fill in `name` and `description` at the top of `SKILL.md`, then write the instructions below. Describe when the agent should use this skill. Choose an icon above the editor or add `icon: camera` to the frontmatter. Clear the icon to let the workspace pick one based on the skill name. After saving, type `/` in chat to see the skills you can invoke manually.
+
+In an existing conversation, type `/` at the start of a message without images or `@` references. The **Session commands** group lists commands available for the current engine. Choose **Compact context** and press Enter to send `/compact`. The engine summarizes the conversation to free up context space. In Claude Code and Pi, you can add instructions about what to keep. In Codex, send `/compact` on its own. ACP shows the command only if the engine advertises it. If a turn is running, the command waits in the queue until the turn ends.
+
+When compaction finishes, the chat shows **Context compacted**. If the engine returns a summary, click the label to read it.
+
+If a skill is also named `compact`, selecting it inserts `/skill:compact`. The conversation shows the original command. When you send a compaction command without images, the composer keeps staged `@` references for your next message. Codex treats `/compact keep the storyboard` as a regular message. It includes staged references and can steer a running turn.
+
+In Pi, you can continue the conversation after you stop compaction. If Pi ignores the stop request, ArcReel ends the process and resumes the session when you send your next message.
+
+### Install and update skills {#skill-installation}
+
+In **Import skills**, search skills.sh or enter a GitHub repository such as `owner/repo@v1` or a subdirectory URL. You can also choose or drop a `.zip` or `.skill` file. Select a file to read instructions, references, or scripts. Binary and large files show only their size and SHA-256. Skills with a `scripts/` directory can run code. Install only trusted skills. You can check GitHub skills for updates.
+
+Open any skill and select **Copy as new skill**. Enter a new ID and an optional display name. The copy keeps the supporting files and credits the original. It appears in the current project or global skills list. To reuse a project skill across projects, select **Copy to global skills**. Confirm before backing up and replacing a skill with the same name.
+
+Select **Export ZIP** on any skill except a built-in one. If the check finds possible credentials, remove them from the indicated file and try again. Review every file before sharing because automatic checks can miss secrets. You can also [install from the market](./market.md#browse-entries) or [share your own skill](./market.md#share-to-official-market).
+
+To use an adaptation technique for just one series, install it as a project skill with its own name. Type `/` in chat to check the name and scope, then give a specific instruction such as "Use the suspense adaptation skill to rewrite the opening. Edit the script only." A project skill with the same name replaces the other version while enabled. Check which version is active after disabling it.
+
+You can also run `npx skills` from the project root to install, update or remove project skills. When you open the skill list or export a backup, ArcReel syncs changes from `skills-lock.json` and `.agents/skills/`. The root lockfile lists only enabled project skills. ArcReel rebuilds it when you import a backup.
+
+Project backups include project skills, their source lock and project switches. They exclude global skills, runtime copies and unmanaged skills placed directly in `.agents/skills/`. Sync preserves locally edited runtime copies. Confirming a reset moves the old files to the project trash.

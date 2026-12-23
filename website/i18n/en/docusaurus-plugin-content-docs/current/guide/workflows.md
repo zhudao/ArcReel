@@ -10,19 +10,19 @@ ArcReel supports multiple content sources and video generation methods. This pag
 
 ArcReel opens in the project lobby. You can skip the introduction and replay it later in **Settings → About**. Opening an existing project takes you back to the episode you last viewed on this device. Older bookmarks and review links in conversations still work, including timestamps on shots and timelines.
 
-To try one shot, create a blank narration project and choose storyboard-to-video mode. In the first episode, open the source text under **Script**, enter your text and save. Return to the script body to add the first shot manually or configure a text model and generate the script. Both paths work without an Agent.
+To try one shot, create a blank narration project in storyboard-to-video mode. Save the text under **Script → Episode source** in the first episode. Return to **Script** and add a shot manually or select **Generate script** to ask the project Agent.
 
 Under **Shots**, enter and save the storyboard image prompt. Choose an image model and generate the storyboard image. Under **Edit**, build a timeline from the script. With storyboard images alone you can export an image archive, a storyboard PDF and an animatic MP4 without a video model.
 
 ## 1. Two Dimensions to Choose Separately {#two-dimensions}
 
-Choose a **content mode** and a **generation route** when creating the project. The content mode determines the script structure. The route determines whether video starts from storyboard images or other references. Both choices are fixed after creation. Grids are an image-generation option within Storyboard to Video.
+Choose a **content mode** and a **generation method** when creating the project. The content mode determines the script structure. The method determines whether video starts from storyboard images or other references. Both choices are fixed after creation. Grids are an image-generation option within Storyboard to Video.
 
 Projects based on source text also need a [content source](#content-sources). A Drama project can mark each source as a novel or screenplay.
 
 ### Mode Selection Table {#mode-selection-table}
 
-| Goal | Content Mode | Generation Route |
+| Goal | Content Mode | Generation Method |
 |---|---|---|
 | Novel recap or narration-led video | Narration/Commentary | Start with Storyboard to Video to check each frame |
 | Continuous plot, character dialogue, or a complete screenplay | Drama | Choose Storyboard to Video to control the starting frame, or Reference to Video to send character and other asset sheets directly |
@@ -106,7 +106,8 @@ Ads can use original product photos directly for storyboard image generation.
 
 ```mermaid
 flowchart LR
-    A["Source Text"] --> B["Narration Segments"]
+    A["Source text or idea"] --> R["Register assets"]
+    R --> B["Narration Segments"]
     B --> C["Visual Descriptions"]
     C --> D["Storyboard Images"]
     D --> E["Video Clips"]
@@ -142,10 +143,10 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    A["Novel / Screenplay"] --> B["Episode Planning"]
-    B --> C["Write the script"]
-    C --> D["Check references and register assets"]
-    D --> E["Character / Scene Assets"]
+    A["Source text or idea"] --> B["Episode Planning"]
+    B --> C["Register characters, looks, scenes and props"]
+    C --> D["Write in batches and review the full script"]
+    D --> E["Check asset sheets"]
     E --> F["Storyboards"]
     F --> G["Video"]
     G --> H["Final Cut / Jianying Draft"]
@@ -195,7 +196,7 @@ An ad has one episode. You can enter a brief during creation and edit it later i
 - Whether the ending has a clear call to action;
 - Whether voice-over copy and subtitles comply with platform rules.
 
-## 4. Generation Modes {#video-production-routes}
+## 4. Generation methods {#video-production-routes}
 
 ### 4.1 Storyboard to Video {#storyboard-image-route}
 
@@ -232,7 +233,7 @@ Image generation takes two steps:
 
 Multi-grid storyboards automatically use square 2×2 / 3×3 grids based on the number of shots. Each cell uses the same aspect ratio as the project video; when there are more shots, they are divided across multiple multi-grid storyboards according to the grid capacity. Denser 4×4 / 5×5 grids are available only when the image model's resolution tier is configured as 4K—the more cells a multi-grid storyboard contains, the lower the resolution of each cell, and dense grids at lower resolution tiers will degrade downstream video quality.
 
-Grouping depends on chapter breaks in the script and each shot’s image model. Shots that inherit the project setting are grouped separately from shots with an explicit model, even if the two models currently match. Reordering shots preserves images already split from composites.
+Automatic grouping starts a new group when the scene references change between consecutive shots. Shots without scene references can stay together. If adding the next shot would exceed the image model’s limit on unique reference images, ArcReel starts a new composite with that shot. If a shot exceeds the limit on its own, ArcReel flags it and continues generating the other shots. A manual selection can span scenes. ArcReel also groups shots by image model. Shots that inherit the project setting are grouped separately from shots with an explicit model, even if the two models currently match. Reordering shots preserves images already split from composites.
 
 When a few shots in a group are missing storyboard images, you can generate them one by one from the inspector instead of regenerating the whole group.
 
@@ -292,11 +293,25 @@ If someone changes the script during generation, the new video may appear only i
 
 Adapt these stages to your project. You can create a blank script and write dialogue, action and prompts without a video model. Check supported durations and reference materials before generating video.
 
-Episode planning and script writing show the current phase and elapsed time. After 15 seconds, the workspace reminds you that you can switch pages while the task runs.
+**Split with AI** opens a new conversation. Script requests use the current conversation if it belongs to this episode and is idle. Otherwise, ArcReel opens the most recent idle conversation for the episode or starts a new one.
 
-Open **Source & episodes** in the sidebar. Click where the episode ends and select **Create episode N up to here**. You can also choose **Split with AI** to have the text model split the remaining text. Review the scope and cost before confirming. Each episode owns its copy of the text. Changes to the full source leave these copies intact. After the final split, you can still read and search the full text in **Source & episodes** or select **Import** to add more text.
+Choose **Auxiliary text model** under **Providers and models** in **Default models**. Auto shows which model takes priority. To pick a model, filter by provider or Agent, search by name or ID, and save your selection. The model names conversations automatically. Only when all story overview fields are empty does ArcReel generate a synopsis after upload or show the generate button on the source page. You can edit each field at any time. These actions run without opening chat. Model calls may incur charges.
 
-In the episode’s **Script** stage, save the episode source and select **Generate script**. Check the scope and cost before confirming. For a complete script, open the **···** menu for **Continue writing** or **Rewrite entire episode**. You only need a text model. Each complete shot appears in the script with its visual prompts.
+Open **Source & episodes** in the sidebar. Click where the episode ends and select **Create episode N up to here**, or choose **Split with AI** to ask the Agent to divide the remaining text by story arc. Each episode owns its own copy. Later changes to the full source leave those copies intact. After the final split, you can still read and search the full text or select **Import** to add more text.
+
+If you have source text, save it in **Script** and select **Generate script**. Otherwise, describe the scene in chat. For an existing script, open **···** and select **Continue writing** or **Rewrite entire episode**.
+
+### Refine the script in one conversation {#writing-passes}
+
+Say where to stop. Try "Adapt the rainy confrontation into a 30-second scene. Keep the dialogue verbatim and show me the grid groups before generating any images." The project Agent checks shared assets and registers missing characters, looks, scenes and props. Registering descriptions does not submit image tasks. For a series, check the previous episode's last two or three shots. Before drafting independent episodes in parallel, establish shared assets in the main session.
+
+The first pass saves complete beats in batches. A long exchange may include a question, a pause and a reaction. Preserve spoken lines verbatim, including the speaker of an off-screen line. Convey a thought once through action or narration. The second pass reviews the entire episode and revises the opening hook, variation in shot size and moments of strongest conflict. Check the changes in **Episode outline**.
+
+Asset sheets define the stable appearance. Check camera position, eyelines, lighting and temporary changes in each shot, such as sleeves soaked in the previous shot. Time the performance, allowing at least enough time to speak the lines. When a reference-to-video model supports multiple cuts and multiple visual and audio references, you can stage a shot and reverse shot in one unit. Use `@[Character]{line}` for the speaker and a separate reference in the action to show the character on screen.
+
+Ask the Agent to sample asset sheets, storyboard images and the final cut. It can check contact sheets and verify black frames, freezes and cuts against the footage. Local sessions with compatible models can also inspect media files directly. Enable [creative skills](./agent-engines.md#creative-skills) for a genre, adaptation technique or specific model.
+
+### Check source text and revisions {#review-script-revisions}
 
 If another window also changed the text, compare your draft with the latest version in **Episode source**. Copy anything you want to keep into the draft before replacing the latest text. Only the draft will remain. If you changed just the source type, you can keep the latest text.
 
@@ -306,17 +321,11 @@ After you create a shot from a selection or generate a script, click a shot ID b
 
 Select a shot ID beside a paragraph to open it in **Compare**. Select the paragraph number on the shot to return to the passage. **Compare** shows **Not linked yet** when a passage is missing. For repeated passages, only older shots without a saved source position show **Not linked yet**. You can send up to 500 characters to the Agent to split into shots. For a whole episode, use **Generate script** or **Continue writing**.
 
-- **Stop writing** stops the stream on this instance and keeps committed shots. The model provider may still charge for requests already sent.
-- After an interruption, if the episode source is unchanged, select **Continue writing** to fill gaps from the last saved position. ArcReel discards partial shots. If an edited excerpt occurs more than once, check which passage it covers before continuing. If you fill the gaps by hand, select **Continue writing** and wait for the task to succeed before appending text. If no gaps remain, ArcReel skips the text model call.
-- If someone edits another shot’s source excerpt while the model is writing, ArcReel may stop saving new shots. Saved shots and manual edits remain in place. Requests already sent to the model may still incur charges. Refresh and check the script before deciding whether to continue.
-- **If the episode is only partly written**, changing the source text or type pauses writing and keeps the saved shots. Reviewing the source or changing it back won’t let you resume where you left off. To keep the existing shots, finish the script by hand. To generate the whole episode from the revised source, select **Rewrite entire episode**.
-- Once the episode is complete, if you only append text, **Continue writing** adds the new passage without restoring deleted shots. If you also edit earlier text, ArcReel matches the remaining shots’ excerpts against the revised source. It may generate shots again for passages you previously removed from the script. For existing shots, it fills only blank visual prompts when the excerpt matches the source. You can undo this new run separately.
-- **Rewrite entire episode** calls the text model and may incur charges. After you confirm **Replace script**, the first complete new shot replaces all shots in the episode. The old shots and their media move to the trash.
-- **Undo generation** also undoes any continuations. Edits to other shots stay in place. If someone has since edited the same shot, Studio reports a conflict.
+- Saved shots survive interruptions. Check the latest source and script, then select **Continue writing** to ask the Agent to fill gaps.
+- Rewriting replaces the episode's shots and counts as an overwrite. Check the impact and session permissions first.
+- Check the revision history before undoing changes. Later edits to the same shot may cause a conflict.
 
-The built-in Agent and external MCP clients can submit the same task with `write_script`. Pass the episode ID without copying the source text. To replace the script, use `redo_script` with permission to delete and overwrite. Pass the revision from `get_episode_script` as `base_revision`.
-
-For targeted edits, pass the same revision to `patch_episode_script`. On a conflict, read the latest script and check concurrent edits first.
+Embedded Agents and external MCP clients read the remaining source with `read_source_window` and pass the window revision and absolute file offsets to `cut_episodes`. To write a script, read `get_episode_source` and `get_episode_script`, then pass the script revision as `base_revision` to `patch_episode_script`. Use `append` for batches of new shots. Submit `replace` on its own for an authorized rewrite. On a conflict, reread the latest script and review concurrent edits first.
 
 In Studio’s Script stage, choose **Write the first shot** or select a passage from the episode text. Edit text, visuals, camera directions and dialogue directly in each card. Save or discard changes before editing another shot. Select a rhythm bar in **Episode outline** to focus a shot, or an asset name to open its sheet. Leave the duration blank or start with the speech estimate and adjust it to the action. If a line runs long, extend the shot to the shortest supported duration that fits or split it in two. Without a model, you can use the estimated duration. If a model doesn’t support a saved duration, choose the nearest available duration or split the shot.
 
@@ -337,7 +346,7 @@ Define:
 - Whether narration is needed;
 - Whether further editing in Jianying is needed.
 
-The project overview and episode plans use the language set for the project. If you leave it unset, both use the language of the source text. The first overview also detects and saves that language. Any language you choose while the overview is being generated takes precedence.
+When you ask the Agent to write a story overview or plan episodes, specify the language to use in the conversation.
 
 ### Stage 2: Content Structure {#stage-content-structure}
 
@@ -365,7 +374,7 @@ Sheets with an image or a generation in progress are skipped. Clear any rows you
 
 If a generated sheet says **Description changed**, you can still use it for video. To keep it, save the description, select **Keep existing sheet**, and check the image and text together. Confirming costs nothing and leaves the image and version intact. When you switch back to that version, the workbench remembers the description you accepted for it. Other versions keep their own records. Changes to the project style or reference images can still make the sheet stale. Older versions without a record of the original inputs may lack this option.
 
-You can upload a replacement style reference while analysis is in progress. Only the latest upload can update the reference image and style description. Both are saved when its analysis succeeds.
+You can upload a style reference without a model. Saving selects the new image and clears the previous style template and description. If a model supports images, ArcReel describes the new reference automatically. You can also request a new description in project settings.
 
 When you generate reference audio with TTS in the character details, you can play the voice sample and confirm to save it when it is ready. If the dialog says the sample is no longer available, generate a new one or close the dialog.
 

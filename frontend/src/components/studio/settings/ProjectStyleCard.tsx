@@ -1,8 +1,13 @@
+import { useAppStore } from "@/stores/app-store";
+import { projectsApi } from "@/api/projects";
+import { refreshAfterWrite } from "@/actions/refreshAfterWrite";
+import { errMsg } from "@/utils/async";
+import { useStudio } from "../studio-context";
 import { useState } from "react";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { TruncatedText } from "@/components/shared/TruncatedText";
 import { useTranslation } from "react-i18next";
-import { ImageOff } from "lucide-react";
+import { ImageOff, LoaderCircle } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { StylePicker } from "./StylePicker";
@@ -46,6 +51,24 @@ function CurrentStyle({ value: style }: { value: ProjectStyle }) {
   );
 }
 
+function ExtractStyle() {
+  const { t } = useTranslation("dashboard");
+  const { location: { project } } = useStudio();
+  const [loading, setLoading] = useState(false);
+  async function extract() {
+    setLoading(true);
+    try {
+      await projectsApi.describeStyleImage(project);
+      await refreshAfterWrite(project, t);
+    } catch (error) {
+      useAppStore.getState().pushToast(errMsg(error), "error");
+    } finally { setLoading(false); }
+  }
+  return <Button variant="outline" disabled={loading} aria-busy={loading} onClick={() => void extract()}>
+    {loading && <LoaderCircle aria-hidden className="motion-safe:animate-spin" />}{t("extract_style")}
+  </Button>;
+}
+
 export function ProjectStyleCard({ value: style, onChange }: { value: ProjectStyle; onChange: (next: ProjectStyle) => void }) {
   const { t } = useTranslation("dashboard");
   const [mode, setMode] = useState<"template" | "image">(style.kind === "image" ? "image" : "template");
@@ -71,6 +94,7 @@ export function ProjectStyleCard({ value: style, onChange }: { value: ProjectSty
           ]}
         />
         <StylePicker mode={mode} value={style} onChange={onChange} />
+        {mode === "image" && style.kind === "image" && !style.file && <ExtractStyle key={style.preview} />}
       </section>
     </div>
   );

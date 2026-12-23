@@ -7,7 +7,9 @@ import { useConfirmLeave } from "@/components/shared/edit-unit/LeaveGuard";
 import type { ProjectSummary } from "@/types";
 import { errMsg } from "@/utils/async";
 import { CredentialsSection } from "./agent/CredentialsSection";
-import type { SettingsSection } from "@/app-routes";
+import { Link } from "wouter";
+import { settingsSectionPath, type SettingsSection } from "@/app-routes";
+import { SkillWorkspace } from "../shared/skills/SkillWorkspace";
 import { AgentMemorySection } from "@/components/studio/system-settings/AgentMemorySection";
 import { McpServersSection } from "@/components/studio/system-settings/agent/McpServersSection";
 import { AgentConfigTab } from "./agent/AgentConfigTab";
@@ -22,14 +24,27 @@ export function AgentSettingsView({ section }: { section: SettingsSection }) {
     { section: "agent-harness", label: "Harness", tier: "constrained" },
     { section: "mcp-servers", label: t("settings_mcp_servers"), tier: "constrained" },
     { section: "agent-memory", label: t("settings_agent_memory"), tier: "constrained" },
+    { section: "agent-skills", label: t("settings_agent_skills"), tier: "constrained" },
     { section: "external-agent", label: t("settings_external_agent"), tier: "constrained" },
   ];
   return (
     <SubnavPage label={t("settings_nav_agent")} items={items} active={active}>
       {active === "arcreel-agent" && <CredentialsSection />}
-      {active === "agent-harness" && <AgentConfigTab />}
+      {active === "agent-harness" && <>
+        <AgentConfigTab />
+        <section className="surface-raised flex flex-wrap items-center gap-3 p-4 ring-1 ring-border/60">
+          <div className="min-w-48 flex-1 space-y-1">
+            <h3 className="text-sm font-medium">{t("auxiliary_text_model")}</h3>
+            <p className="text-xs text-muted-foreground">{t("auxiliary_text_hint")}</p>
+          </div>
+          <Link className="shrink-0 text-sm font-medium text-primary hover:underline" href={settingsSectionPath("default-models")}>
+            {t("settings_default_models")} →
+          </Link>
+        </section>
+      </>}
       {active === "mcp-servers" && <McpSettings />}
       {active === "agent-memory" && <AgentMemorySection />}
+      {active === "agent-skills" && <SkillWorkspace />}
       {active === "external-agent" && <ExternalAgentSection focusTokens={section === "access-tokens"} />}
     </SubnavPage>
   );

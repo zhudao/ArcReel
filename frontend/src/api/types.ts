@@ -1,6 +1,5 @@
 
 import type {
-  TaskProgress,
   AssistantSessionActivityPayload,
   EpisodeScript,
   ModelSettingEntry,
@@ -70,9 +69,10 @@ export type ScriptEditOperation =
   | { op: "move_after"; id: string; after_id: string | null }
   | { op: "remove"; id: string }
   | { op: "split"; id: string; parts: Record<string, unknown>[] }
-  | { op: "undo" | "restore" | "undo_generation"; revision: number };
+  | { op: "undo" | "restore"; revision: number };
 
 export interface ScriptRevision {
+  writing_base?: number | null;
   number: number;
   author: { kind: "creator" | "arcreel_agent" | "external_agent" };
   summary: string;
@@ -80,7 +80,6 @@ export interface ScriptRevision {
   anchors: (string | null)[];
   moved_ids: string[];
   created_at: string;
-  generation_id: string | null;
 }
 
 export interface ScriptEditCommand {
@@ -137,7 +136,6 @@ export interface ProjectEventStreamOptions {
   activeEpisode?: () => number | null;
   projectName: string;
   onSnapshot?: (payload: ProjectEventSnapshotPayload) => void;
-  onTaskProgress?: (payload: TaskProgress) => void;
   onChanges?: (payload: ProjectChangeBatchPayload) => void;
   onProjectDeleted?: (payload: ProjectDeletedPayload) => void;
   onAssistantSessionActivity?: (payload: AssistantSessionActivityPayload) => void;
@@ -231,11 +229,6 @@ export interface CreateProjectPayload {
   video_backend?: string | null;
   image_backend?: string | null;
   default_image_backend?: string | null;
-  text_backend_simple?: string | null;
-  text_backend_complex?: string | null;
-  default_text_backend?: string | null;
-  text_reasoning_effort_simple?: string | null;
-  text_reasoning_effort_complex?: string | null;
   model_settings?: Record<string, ModelSettingEntry>;
   narration_delivery?: NarrationDelivery;
   audio_backend?: string;

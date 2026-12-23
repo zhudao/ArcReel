@@ -81,6 +81,7 @@ MESSAGES = {
     "val_utterance_speaker_type": "{prefix}: speaker должен быть строкой или null",
     "val_utterance_dialogue_speaker": "{prefix}: у dialogue должен быть непустой speaker",
     "val_utterance_voiceover_speaker": "{prefix}: у voiceover не должно быть speaker",
+    "val_unit_speech_overflow": "Речь в {prefix} займёт около {spoken:.1f} с, что превышает длительность кадра {duration} с.",
     "val_scene_speech_overflow": (
         "{prefix}: расчётная длительность речи {spoken:.1f} с превышает длительность сцены {duration} с более чем на "
         "{tolerance:.0%} (предел допуска {budget:.1f} с); длинный диалог может не уместиться или звучать слишком быстро "
@@ -393,6 +394,11 @@ MESSAGES = {
         "{path_expression} содержит подстановочный знак: для объекта берётся только первый элемент, "
         "а порядок ключей в предпросмотре и на сервере может различаться"
     ),
+    "val_market_skill_manifest": "Файлы, хеши или метаданные не соответствуют каталогу навыка.",
+    "val_market_skill_frontmatter": "Проверьте YAML в начале SKILL.md. Укажите name равным {slug}, заполните description и задайте version в формате x.y.z.",
+    "val_market_skill_size": "Допускается до 256 файлов и 32 МиБ на навык. Размер SKILL.md не должен превышать 512 КиБ.",
+    "val_market_skill_secret": "В файле возможны открытые учётные данные. Удалите ключи, пароли и токены перед публикацией.",
+    "val_market_index_too_large": "Размер индекса {size} байт, что превышает предел в {limit} байт",
     "val_market_index_unreadable": "Не удалось прочитать файл индекса: {detail}",
     "val_market_unsupported_schema_version": "Версия схемы индекса schema_version {version} новее поддерживаемой {supported}",
     "val_market_missing_field": "Отсутствует обязательное поле: {field}",

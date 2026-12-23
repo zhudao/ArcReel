@@ -1,6 +1,6 @@
 import type { TFunction } from "i18next";
 import { API } from "@/api";
-import type { SessionMeta } from "@/types";
+import type { SessionMeta, SkillInfo } from "@/types";
 import { reportNonAbortError, voidCall } from "@/utils/async";
 import {
   defaultsResponseToConfig,
@@ -115,13 +115,15 @@ export function createAssistantSessionLifecycle(deps: {
   // 初次加载、重试和后台刷新共用读取顺序。保留请求期间的活动，同时接入列表里新发现的会话。
   const beginListRead = () => {
     const request = ++listRequest;
-    const before = store.getState().sessionActivities;
+    const { sessionActivities: before, sessionTitles: titles } = store.getState();
     return (sessions: SessionMeta[]) => {
       const state = store.getState();
       if (request < appliedListRequest) return state.sessions;
       appliedListRequest = request;
-      if (state.sessionActivities === before) return sessions;
+      if (state.sessionActivities === before && state.sessionTitles === titles) return sessions;
       return sessions.map((session) => {
+        const title = state.sessionTitles[session.id];
+        if (title && title !== titles[session.id]) session = { ...session, ...title };
         const activity = state.sessionActivities[session.id];
         return activity && activity !== before[session.id]
           ? { ...session, status: activity.status, attention: activity.attention, activity: activity.activity,
@@ -262,6 +264,8 @@ export function createAssistantSessionLifecycle(deps: {
     store.getState().setSessionListError(null);
   };
 
+  const skillSnapshots = new Map<string, SkillInfo[]>();
+
   const activateProject = (
     projectName: string,
     getT: () => TFunction<"dashboard">,
@@ -271,22 +275,49 @@ export function createAssistantSessionLifecycle(deps: {
     projectAbortOwner = projectName;
     loadedSessionId = null;
     deletedSessionIds.clear();
-    store.setState({ sessionActivities: {} });
+    store.setState({ sessionActivities: {}, sessionTitles: {} });
 
-    API.listAssistantSkills(projectName, { signal: currentProjectAbort.signal })
-      .then((res) => {
-        if (currentProjectAbort.signal.aborted) return;
-        store.getState().setSkills(res.skills ?? []);
-      })
-      .catch((err: unknown) => {
-        reportNonAbortError("assistant-session:list-skills", err, currentProjectAbort.signal);
-      });
-
+    let request = 0;
+    let currentKey: string | undefined;
+    let lastFetch = 0;
+    const refreshSkills = ({ fresh = false, onFocus = false } = {}) => {
+      const agentId = store.getState().sessionConfig?.agent_id ?? null;
+      const key = JSON.stringify([projectName, agentId]);
+      if (onFocus && key === currentKey && Date.now() - lastFetch < 10_000) return;
+      const id = ++request;
+      lastFetch = Date.now();
+      if (key !== currentKey) {
+        currentKey = key;
+        store.getState().setSkills(skillSnapshots.get(key) ?? []);
+      }
+      API.listAssistantSkills(projectName, { agentId, fresh, signal: currentProjectAbort.signal })
+        .then((res) => {
+          if (currentProjectAbort.signal.aborted || id !== request) return;
+          const skills = res.skills ?? [];
+          skillSnapshots.set(key, skills);
+          store.getState().setSkills(skills);
+        })
+        .catch((err: unknown) => {
+          reportNonAbortError("assistant-session:list-skills", err, currentProjectAbort.signal);
+        });
+    };
+    store.setState({ refreshSkills });
+    refreshSkills();
+    const unsubscribe = store.subscribe((next, previous) => {
+      if (next.skillsRevision !== previous.skillsRevision) {
+        skillSnapshots.clear();
+        refreshSkills({ fresh: true });
+      } else if (next.sessionConfig?.agent_id !== previous.sessionConfig?.agent_id) {
+        refreshSkills();
+      }
+    });
     voidCall(loadProjectSessions(projectName, currentProjectAbort, getT));
 
     return () => {
+      unsubscribe();
       currentProjectAbort.abort();
       if (projectAbort === currentProjectAbort) {
+        store.setState({ refreshSkills: () => {} });
         projectAbort = null;
         projectAbortOwner = null;
         loadedSessionId = null;

@@ -26,19 +26,9 @@ from lib.artifacts.artifact_manifest import (
     ArtifactManifestError,
     ProjectArtifactManifestAdapter,
 )
-from lib.episode.episode_paths import episode_script_filename, episode_source_relpath
-from lib.episode.episode_source_commands import episode_source_snapshot
-from lib.episode.episode_sources import SourceOrigin, episode_entry, episode_source_origin
-from lib.episode.source_text import normalize_source_text
-from lib.infra.path_safety import try_safe_join
+from lib.episode.episode_paths import episode_script_filename
 from lib.infra.validation_messages import default_translate
-from lib.project.asset_types import (
-    ASSET_SPECS,
-    asset_name_comparison_key,
-    build_asset_entry,
-    find_project_asset_name,
-    validate_asset_name,
-)
+from lib.project.asset_types import ASSET_SPECS, asset_name_comparison_key
 from lib.project.focus import ShotTarget
 from lib.project.project_change_hints import build_change_label, changed_fields, emit_project_change_batch
 from lib.project.project_manager import EpisodeScriptReboundError, ProjectManager
@@ -52,29 +42,39 @@ from lib.project.revision_store import RevisionStore, RevisionSummary
 from lib.project.script_entry_cleanup import trash_entries
 from lib.project.script_revision_media import RevisionMedia, prepare_revision_media
 from lib.project.script_store import find_episode, resolve_episode_script_binding
+from lib.references.reference_catalog import build_reference_catalog
 from lib.script.formal_script import ForeignFormalScriptError, formal_script_filename
 from lib.script.item_ids import item_id_number, raise_item_id_high_water
-from lib.script.patch_operations import HistoryOperation, PatchSplitOperation
+from lib.script.patch_operations import (
+    HistoryOperation,
+    PatchAppendOperation,
+    PatchReplaceOperation,
+    PatchSplitOperation,
+)
 from lib.script.patch_operations import PatchInsertOperation as InsertAfterOperation
 from lib.script.patch_operations import PatchMoveOperation as MoveAfterOperation
 from lib.script.patch_operations import PatchRemoveOperation as RemoveOperation
 from lib.script.patch_operations import PatchUpdateOperation as UpdateOperation
 from lib.script.prompt_authoring_scope import VISUAL_LAYER_FIELDS, visual_layer_complete
-from lib.script.reference_video.script_text import is_verbatim_source_anchor
 from lib.script.reference_video.text_parser import mention_names, speech_speaker_references
-from lib.script.script_editor import ScriptEditError, new_item_id, patch_field, resolve_items, split_segment
+from lib.script.script_editor import (
+    ScriptEditError,
+    new_item_id,
+    new_item_ids,
+    patch_field,
+    resolve_items,
+    split_segment,
+)
 from lib.script.script_history import (
     HistoryConflict,
     ScriptChange,
-    WritingBasis,
-    WritingProgress,
     apply_history,
     changes_since,
     public_history,
     script_revision,
 )
 from lib.script.script_models import PENDING_AUTHORING_FIELD
-from lib.script.script_skeleton import SKELETON_ENTITY_TYPES, SKELETON_ITEM_LABEL_KEYS, SKELETONS
+from lib.script.script_skeleton import SKELETON_ENTITY_TYPES, SKELETON_ITEM_LABEL_KEYS
 from lib.script.script_structure_validator import validate_script_structure
 from lib.script.storyboard_mentions import storyboard_mention_warnings
 from lib.speech.speech_composition import SpeechAdmission, admit_script_unit, refresh_video_unit_replan_state
@@ -86,6 +86,8 @@ ScriptBatchOperation = Annotated[
     | InsertAfterOperation
     | MoveAfterOperation
     | RemoveOperation
+    | PatchAppendOperation
+    | PatchReplaceOperation
     | PatchSplitOperation
     | HistoryOperation,
     Field(discriminator="op"),
@@ -106,7 +108,7 @@ class ScriptBatchEditCommand(BaseModel):
     script: str | None = Field(default=None, min_length=1)
     episode: int | None = Field(default=None, ge=1, strict=True)
     expected_script_file: str | None = Field(default=None, min_length=1)
-    expected_revision: int = Field(ge=1, strict=True)
+    expected_revision: int = Field(ge=0, strict=True)
     operations: list[ScriptBatchOperation] = Field(min_length=1)
 
     @field_validator("script", "expected_script_file")
@@ -131,8 +133,12 @@ class ScriptBatchEditCommand(BaseModel):
             raise ValueError("exactly one of script or episode is required")
         if self.expected_script_file is not None and self.episode is None:
             raise ValueError("expected_script_file requires an episode target")
-        if len(self.operations) > 1 and any(isinstance(op, HistoryOperation) for op in self.operations):
-            raise ValueError("history actions must be submitted separately")
+        if not self.expected_revision and self.operations[0].op != "append":
+            raise ValueError("only an initial append may start at revision 0")
+        if len(self.operations) > 1 and any(
+            isinstance(op, (HistoryOperation, PatchReplaceOperation)) for op in self.operations
+        ):
+            raise ValueError("history actions and replace must be submitted separately")
         return self
 
 
@@ -171,7 +177,6 @@ class ScriptBatchEditResult(BaseModel):
     episode: int | None
     before_revision: int
     revision: int
-    writing_basis: WritingBasis | None = Field(default=None, exclude=True)
     preview_change: ShotChange | None = Field(default=None, exclude=True)
     committed_items: list[dict[str, Any]] = Field(default_factory=list, exclude=True)
     regeneration_required_ids: tuple[str, ...] = Field(default=(), exclude=True)
@@ -268,15 +273,15 @@ class ScriptBatchEditor:
         self,
         project_name: str,
         command: ScriptBatchEditCommand,
-        *,
-        generation_id: str | None = None,
-        writing: WritingProgress | None = None,
     ) -> ScriptBatchEditResult:
         """所有入口在同一临界区内判断镜号、参照位置、分配新号并一次提交。"""
-        change = ScriptChange(generation_id=generation_id)
-        # 公开编辑命令只接受正修订号。仅内部写稿可要求从无稿开始，锁内核对文件仍不存在。
-        create_episode = command.episode if writing and writing.create else None
-        base_revision = 0 if create_episode is not None else command.expected_revision
+        change = ScriptChange()
+        create_episode = None
+        if command.expected_revision == 0:
+            create_episode = command.episode or self._pm.canonical_script_episode(command.script or "")
+            if create_episode is None:
+                raise FileNotFoundError(command.script)
+        base_revision = command.expected_revision
         verdict = load_migration_verdict(self._pm.get_project_path(project_name))
         if verdict is not None:
             return self._failure(
@@ -306,10 +311,10 @@ class ScriptBatchEditor:
         def resolve_script_file(project: dict[str, Any]) -> str:
             nonlocal resolved_script
             resolved_project["value"] = project
-            if command.script is not None:
+            if command.script is not None and create_episode is None:
                 resolved_script = self._pm.normalize_script_filename(command.script)
                 return resolved_script
-            entry = find_episode(project, command.episode)
+            entry = find_episode(project, create_episode or command.episode)
             if create_episode is not None:
                 if entry is None:
                     raise EpisodeScriptReboundError(f"episode {create_episode} no longer exists")
@@ -393,6 +398,7 @@ class ScriptBatchEditor:
                 store = RevisionStore(self._pm.get_project_path(project_name), "script", str(episode_number))
                 history = store.history()
                 issued_ids: dict[str, str] = {}
+                created_by: dict[str, int] = {}
                 id_floor = self._pm.item_id_floor(project, candidate, episode_value)
                 operations: list[ScriptBatchOperation] = []
                 try:
@@ -404,41 +410,8 @@ class ScriptBatchEditor:
                     if history and history[-1].number != before_revision:
                         raise HistoryConflict
                     later = changes_since(history, base_revision, before_revision)
-                    if writing:
-                        source = episode_source_snapshot(
-                            self._pm.get_project_path(project_name), project, episode_value
-                        )
-                        if source.revision != writing.source_revision:
-                            raise _AbortEdit(
-                                self._failure(
-                                    script=resolved_script,
-                                    episode=episode_value,
-                                    revision=before_revision,
-                                    code="episode_source_conflict",
-                                    reason="episode_source_conflict",
-                                    action="refresh_script",
-                                )
-                            )
-                        if WritingBasis.capture(candidate) != writing.basis:
-                            raise HistoryConflict
-                        change.writing_base = before_revision
-                        if writing.written_ids:
-                            checkpoint = candidate.get("metadata", {}).get("writing")
-                            if (
-                                not checkpoint
-                                or checkpoint["generation_id"] != generation_id
-                                or checkpoint["written_ids"] != list(writing.written_ids)
-                            ):
-                                raise HistoryConflict
-                            group_base: int = checkpoint["base"]
-                            change.writing_base = group_base
-                            if not any(
-                                e.number == group_base + 1 and e.generation_id == generation_id for e in history
-                            ):
-                                raise HistoryConflict
-                        later = [entry for entry in later if entry.generation_id != generation_id]
-                        if writing.redo and later:
-                            raise HistoryConflict
+                    if create_episode is not None:
+                        change.writing_base = 0
                     for index, requested in enumerate(command.operations):
                         if isinstance(requested, HistoryOperation):
                             apply_history(
@@ -471,6 +444,30 @@ class ScriptBatchEditor:
                                 restored_from=change.restored_from,
                             )
                             break
+                        if isinstance(requested, (PatchAppendOperation, PatchReplaceOperation)):
+                            if later:
+                                raise HistoryConflict
+                            rows, key, kind = resolve_items(candidate)
+                            if isinstance(requested, PatchReplaceOperation):
+                                change.changed_ids.extend(row[key] for row in rows)
+                                rows.clear()
+                                candidate.get("metadata", {}).pop("writing", None)
+                            change.anchors.add(rows[-1][key] if rows else None)
+                            ids = new_item_ids(candidate, len(requested.items), floor=id_floor)
+                            created_by.update(dict.fromkeys(ids, index))
+                            existing = {row[key] for row in rows}
+                            for shot, identity in zip(requested.items, ids, strict=True):
+                                row = shot.model_dump(exclude_unset=True)
+                                if (alias := row.get(key)) and alias not in existing:
+                                    issued_ids[alias] = identity
+                                row.update({key: identity, "generated_assets": {}})
+                                _prepare_insert(kind, row)
+                                rows.append(row)
+                                change.changed_ids.append(identity)
+                            if ids:
+                                id_floor = item_id_number(ids[-1]) or id_floor
+                            operations.append(requested)
+                            continue
                         operation = _with_issued_ids(requested, issued_ids)
                         if isinstance(operation, (InsertAfterOperation, MoveAfterOperation)):
                             change.anchors.add(operation.after_id)
@@ -507,23 +504,14 @@ class ScriptBatchEditor:
                                     locations=(_operation_error_location(index, operation, exc),),
                                 )
                             ) from exc
+                        if isinstance(operation, (InsertAfterOperation, PatchSplitOperation)):
+                            created_by.update(dict.fromkeys(touched, index))
                         for item_id in touched:
                             id_floor = max(id_floor, item_id_number(item_id) or 0)
                             if item_id not in change.changed_ids:
                                 change.changed_ids.append(item_id)
                     if operations:
                         change.summary = operations[0].op if len(operations) == 1 else "batch"
-                    if writing:
-                        # 重做的首批可能同时移除旧稿，断点只记录新增或补写。
-                        candidate.setdefault("metadata", {})["writing"] = {
-                            "generation_id": generation_id,
-                            "base": change.writing_base,
-                            "revision": before_revision + 1,
-                            "source_revision": writing.source_revision,
-                            "position": writing.position,
-                            "completed_source_digest": writing.completed_source_digest,
-                            "written_ids": [*writing.written_ids, *change.changed_ids[-writing.count :]],
-                        }
                     if entry := find_episode(project, episode_number):
                         raise_item_id_high_water(entry, id_floor)
                 except (HistoryConflict, KeyError) as exc:
@@ -552,6 +540,7 @@ class ScriptBatchEditor:
                         item_id,
                         location.path,
                         operations,
+                        created_by,
                     )
                     raise _AbortEdit(
                         self._failure(
@@ -568,16 +557,24 @@ class ScriptBatchEditor:
                     )
 
                 project_dir = self._pm.get_project_path(project_name)
-                source_text_problems = _source_text_problems(
-                    project_dir,
-                    project,
-                    episode_number,
-                    original,
-                    candidate,
-                    operations,
-                )
-                warnings = [p.model_dump(mode="json") for p in source_text_problems]
-                warnings.extend(_register_assets(project, candidate, affected_ids))
+                missing = _unregistered_assets(project, candidate, affected_ids)
+                if missing:
+                    unit_id, path = next(iter(missing.values()))
+                    raise _AbortEdit(
+                        self._failure(
+                            script=resolved_script,
+                            episode=episode_number,
+                            revision=before_revision,
+                            code="references_invalid",
+                            reason="、".join(missing),
+                            action="请先用 upsert_project_assets 登记以下资产或造型并填写完整描述，再提交分镜："
+                            + "、".join(missing),
+                            unit_id=unit_id,
+                            operation_index=_responsible_operation(unit_id, path, operations, created_by),
+                            locations=tuple(ScriptBatchEditLocation(path=loc) for _, loc in missing.values()),
+                        )
+                    )
+                warnings: list[dict[str, Any]] = []
                 for item_id, admission in _admissions(candidate).items():
                     if item_id in affected_ids:
                         warnings.extend({"code": p.code.value, "unit_id": item_id} for p in admission.problems)
@@ -669,7 +666,6 @@ class ScriptBatchEditor:
             affected_ids=tuple(affected_ids),
             preview_change=preview,
             committed_items=final_items,
-            writing_basis=WritingBasis.capture(candidate) if writing else None,
             regeneration_required_ids=regeneration,
             warnings=(*storyboard_mention_warnings(project, candidate, unit_ids=affected_ids), *warnings),
         )
@@ -734,14 +730,12 @@ class ScriptBatchEditor:
 
 _BLANK_ITEM_FIELDS: dict[str, dict[str, Any]] = {
     "segments": {
-        "segment_break": False,
         "novel_text": "",
         "characters_in_segment": [],
         "scenes": [],
         "props": [],
     },
     "scenes": {
-        "segment_break": False,
         "characters_in_scene": [],
         "scenes": [],
         "props": [],
@@ -771,7 +765,7 @@ def blank_item(kind: str) -> dict[str, Any]:
 
 def _with_issued_ids(operation: ScriptBatchOperation, issued_ids: Mapping[str, str]) -> ScriptBatchOperation:
     """把操作里指向本批新增条目的编号（调用方带来的编号）改指服务端发出的编号。"""
-    if not issued_ids or isinstance(operation, HistoryOperation):
+    if not issued_ids or isinstance(operation, (HistoryOperation, PatchAppendOperation, PatchReplaceOperation)):
         return operation
     update: dict[str, Any] = {}
     if not isinstance(operation, InsertAfterOperation) and operation.id in issued_ids:
@@ -790,7 +784,9 @@ def _operation_id(operation: ScriptBatchOperation) -> str | None:
             if isinstance(value, str):
                 return value
         return None
-    return None if isinstance(operation, HistoryOperation) else operation.id
+    return (
+        None if isinstance(operation, (HistoryOperation, PatchAppendOperation, PatchReplaceOperation)) else operation.id
+    )
 
 
 def _filename_episode(script_file: str) -> int | None:
@@ -806,8 +802,8 @@ def _find_index(items: list[Any], id_field: str, item_id: str) -> int:
 
 
 def _apply_operation(script: dict[str, Any], operation: ScriptBatchOperation, floor: int) -> list[str]:
-    if isinstance(operation, HistoryOperation):
-        raise ScriptEditError("unexpected history action")
+    if isinstance(operation, (HistoryOperation, PatchAppendOperation, PatchReplaceOperation)):
+        raise ScriptEditError("unexpected batch action")
     if isinstance(operation, PatchSplitOperation):
         split_segment(script, operation.id, operation.parts, floor=floor)
         items, key, kind = resolve_items(script)
@@ -911,112 +907,36 @@ def _prepare_insert(kind: str, item: dict) -> None:
         refresh_video_unit_replan_state(item)
 
 
-def _source_text_problems(
-    project_dir: Path,
-    project: Mapping[str, Any],
-    episode: int | None,
-    original: dict[str, Any],
-    candidate: dict[str, Any],
-    operations: list[ScriptBatchOperation],
-) -> tuple[ScriptBatchEditProblem, ...]:
-    """本次写入的对应原文须是本集源文的逐字子串，与参考生视频拆分工具同一判定口径。
-
-    只查新增或改动过的非空 ``source_text``：未动的条目即使源文后来变了也不拦无关编辑，清空
-    对应原文始终允许。比对源文见 :func:`_anchor_sources`；项目没有源文时不校验。
-    """
-    items, id_field, kind = resolve_items(candidate)
-    original_items, original_id_field, _original_kind = resolve_items(original)
-    previous = {
-        item.get(original_id_field): item.get("source_text")
-        for item in original_items
-        if isinstance(item, dict) and isinstance(item.get(original_id_field), str)
-    }
-    written: list[tuple[int, str, str]] = []
-    for index, item in enumerate(items):
-        if not isinstance(item, dict):
-            continue
-        item_id = item.get(id_field)
-        source_text = item.get("source_text")
-        if not isinstance(item_id, str) or not isinstance(source_text, str) or not source_text.strip():
-            continue
-        if item_id in previous and previous[item_id] == source_text:
-            continue
-        written.append((index, item_id, source_text))
-    if not written:
-        return ()
-    sources = _anchor_sources(project_dir, project, episode)
-    problems: list[ScriptBatchEditProblem] = []
-    for index, item_id, source_text in written:
-        if not sources or any(is_verbatim_source_anchor(source_text, source) for source in sources):
-            continue
-        path: tuple[str | int, ...] = (kind, index, "source_text")
-        problems.append(
-            ScriptBatchEditProblem(
-                code="source_text_not_verbatim",
-                operation_index=_responsible_operation(item_id, path, operations),
-                unit_id=item_id,
-                locations=(ScriptBatchEditLocation(path=path),),
-                reason="source_text_not_verbatim",
-                action="fix_operation",
-            )
-        )
-    return tuple(problems)
-
-
-def _anchor_sources(project_dir: Path, project: Mapping[str, Any], episode: int | None) -> list[str]:
-    """摘录只匹配本集原文。"""
-    entry = None if episode is None else episode_entry(project, episode)
-    episode_source = (
-        None
-        if episode is None or entry is None or episode_source_origin(entry) is SourceOrigin.NONE
-        else try_safe_join(project_dir, episode_source_relpath(episode), require_file=True)
-    )
-    if episode_source is not None:
-        try:
-            text = normalize_source_text(episode_source.read_text(encoding="utf-8"))
-        except OSError, UnicodeDecodeError:
-            text = ""
-        if text.strip():
-            return [text]
-    return []
-
-
-def _register_assets(project: dict, script: dict, changed: list[str]) -> list[dict[str, Any]]:
-    """只登记有明确类别的名称。文稿里单独出现的 @ 引用可能是道具或商品，不猜类别。"""
-    warnings = []
+def _unregistered_assets(
+    project: dict, script: dict, changed: list[str]
+) -> dict[str, tuple[str, tuple[str | int, ...]]]:
+    catalog = build_reference_catalog(project)
     items, key, kind = resolve_items(script)
-    for item in items:
-        if item[key] not in changed:
+    missing = {}
+    changed_ids = set(changed)
+    for index, item in enumerate(items):
+        if item[key] not in changed_ids:
             continue
-        chars = SKELETONS[kind].chars_field
-        for field in (chars, "scenes", "props", "products_in_shot"):
-            if field and field in item:
-                item[field] = [asset_name_comparison_key(name) for name in item[field]]
-        speakers = [u["speaker"] for u in item.get("utterances", []) if u.get("speaker")]
-        text = item.get("text", "")
-        speakers.extend(speech_speaker_references(text))
-        for asset_type, names in (
-            ("character", [*item.get(chars or "", []), *speakers]),
-            ("scene", item.get("scenes", [])),
-            ("product", item.get("products_in_shot", [])),
-        ):
-            for raw in names:
-                try:
-                    name = validate_asset_name(raw.split("/", 1)[0] if asset_type == "character" else raw)
-                except ValueError:
-                    warnings.append({"unit_id": item[key], "code": "unknown_reference", "name": raw})
+        for asset_type, spec in ASSET_SPECS.items():
+            for field in spec.reference_list_fields:
+                if field not in item:
                     continue
-                match = find_project_asset_name(project, name)
-                if match is None:
-                    project.setdefault(ASSET_SPECS[asset_type].bucket_key, {})[name] = build_asset_entry(asset_type, "")
-                elif not match.is_entry(asset_type, name):
-                    warnings.append({"unit_id": item[key], "code": "unknown_reference", "name": raw})
-        warnings.extend(
-            {"unit_id": item[key], "code": "unknown_reference", "name": name}
-            for name in [*mention_names(text), *item.get("props", [])]
-            if not find_project_asset_name(project, name.split("/", 1)[0])
-        )
-    return warnings
+                item[field] = [asset_name_comparison_key(name) for name in item[field]]
+                for pos, name in enumerate(item[field]):
+                    if not catalog.lookup(asset_type, name):
+                        missing.setdefault(name, (item[key], (kind, index, field, pos)))
+        for pos, line in enumerate(item.get("utterances", [])):
+            if (speaker := line.get("speaker")) and not catalog.lookup("character", speaker):
+                missing.setdefault(speaker, (item[key], (kind, index, "utterances", pos, "speaker")))
+        for field in VISUAL_LAYER_FIELDS[kind]:
+            text = item.get(field) or ""
+            for name in mention_names(text):
+                if not catalog.resolve(name):
+                    missing.setdefault(name, (item[key], (kind, index, field)))
+        for name in speech_speaker_references(item.get("text", "")):
+            if not catalog.lookup("character", name):
+                missing.setdefault(name, (item[key], (kind, index, "text")))
+    return missing
 
 
 def _admissions(script: dict[str, Any]) -> dict[str, SpeechAdmission]:
@@ -1086,6 +1006,7 @@ def _responsible_operation(
     item_id: str | None,
     location: tuple[str | int, ...],
     operations: list[ScriptBatchOperation],
+    created_by: Mapping[str, int],
 ) -> int | None:
     relative_path = location[2:] if len(location) >= 3 and isinstance(location[1], int) else ()
     if item_id is not None and relative_path:
@@ -1094,7 +1015,7 @@ def _responsible_operation(
             if isinstance(operation, UpdateOperation) and operation.id == item_id:
                 if any(_operation_field_affects_location(field, relative_path) for field in operation.fields):
                     return index
-            elif isinstance(operation, InsertAfterOperation) and _operation_id(operation) == item_id:
+            elif created_by.get(item_id) == index:
                 return index
     return None
 

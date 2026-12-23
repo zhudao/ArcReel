@@ -75,6 +75,7 @@ MESSAGES = {
     "val_utterance_speaker_type": "{prefix} speaker 必须是字符串或 null",
     "val_utterance_dialogue_speaker": "{prefix} dialogue 必须带非空 speaker",
     "val_utterance_voiceover_speaker": "{prefix} voiceover 不得带 speaker",
+    "val_unit_speech_overflow": "{prefix} 的台词和画外音预计需要 {spoken:.1f} 秒，超过镜头时长 {duration} 秒。",
     "val_scene_speech_overflow": (
         "{prefix}: 估算说话时长 {spoken:.1f} 秒超过分镜时长 {duration} 秒逾 {tolerance:.0%}"
         "（容差上界 {budget:.1f} 秒），长对白可能说不完或语速畸快（仅提示，不阻塞保存）"
@@ -296,6 +297,11 @@ MESSAGES = {
     "val_ce_jsonpath_wildcard_order": (
         "{path_expression} 含通配：对象通配只取首个，键序在前端预览与后端执行之间可能不同"
     ),
+    "val_market_skill_manifest": "技能文件清单、摘要或元数据与技能目录不一致。",
+    "val_market_skill_frontmatter": "请检查 SKILL.md 开头的 YAML。name 必须是 {slug}，description 不能为空，version 应为 x.y.z。",
+    "val_market_skill_size": "技能限 256 个文件、总计 32 MiB，SKILL.md 不得超过 512 KiB。",
+    "val_market_skill_secret": "文件中疑似含有明文凭证。请移除密钥、密码或令牌后再分享。",
+    "val_market_index_too_large": "索引 {size} 字节，超过上限 {limit} 字节",
     "val_market_index_unreadable": "无法读取索引文件：{detail}",
     "val_market_unsupported_schema_version": "索引格式版本 {version} 高于本工具支持的 {supported}",
     "val_market_missing_field": "缺少必填字段：{field}",

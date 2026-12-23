@@ -19,7 +19,6 @@ import type {
   ProjectChangeBatchPayload,
   ProjectEventSnapshotPayload,
   ProjectDeletedPayload,
-  TaskProgress,
   AssistantSessionActivityPayload,
 } from "@/types";
 import type {
@@ -88,7 +87,8 @@ function parseSessionActivity(
   if (project_name !== projectName || typeof session_id !== "string" || !session_id.trim()) return null;
   if (!isSessionStatus(status) || !isSessionAttention(attention)) return null;
   if (typeof resumed !== "boolean") return null;
-  return { project_name, session_id, status, attention, resumed, ...readSessionRuntime(payload) };
+  return { project_name, session_id, status, attention, resumed, ...readSessionRuntime(payload),
+    ...(typeof payload.title === "string" && { title: payload.title }) };
 }
 
 function versionsResourcePath(projectName: string, resourceType: string, resourceId: string): string {
@@ -207,7 +207,7 @@ export const projectsApi = {
   },
 
   async resetAgentProfile(name: string): Promise<AgentProfileStatus> {
-    return apiTransport.request(`/projects/${encodeURIComponent(name)}/agent-profile/reset`, {
+    return apiTransport.request(`/projects/${encodeURIComponent(name)}/agent-profile/reset?confirm_overwrite=true`, {
       method: "POST",
     });
   },
@@ -572,7 +572,6 @@ export const projectsApi = {
     filename?: string;
     episode?: number;
     normalized?: boolean;
-    overview_error?: string;
     original_kept?: boolean;
     original_filename?: string;
     used_encoding?: string | null;
@@ -626,8 +625,7 @@ export const projectsApi = {
       url: string;
       filename?: string;
       normalized?: boolean;
-      overview_error?: string;
-    original_kept?: boolean;
+      original_kept?: boolean;
       original_filename?: string;
       used_encoding?: string | null;
       chapter_count?: number;
@@ -693,9 +691,6 @@ export const projectsApi = {
           case "project_deleted":
             options.onProjectDeleted?.(payload as unknown as ProjectDeletedPayload);
             break;
-          case "task_progress":
-            options.onTaskProgress?.(payload as unknown as TaskProgress);
-            break;
           case "assistant_session_activity": {
             const activity = parseSessionActivity(payload, options.projectName);
             if (activity) options.onAssistantSessionActivity?.(activity);
@@ -735,6 +730,10 @@ export const projectsApi = {
         method: "POST",
       }
     );
+  },
+
+  async describeStyleImage(projectName: string): Promise<{ style_description: string }> {
+    return apiTransport.request(`/projects/${encodeURIComponent(projectName)}/style-image/describe`, { method: "POST" });
   },
 
   async uploadStyleImage(

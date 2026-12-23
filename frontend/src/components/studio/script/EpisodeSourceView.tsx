@@ -4,8 +4,7 @@ import { MoreHorizontal } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { SOURCE_FILE_ACCEPT, SOURCE_FILE_FORMATS_LABEL } from "@/utils/projects/source-files";
-import { episodeSourceCharCount } from "@/utils/tasks/text-task-progress";
+import { episodeSourceCharCount, SOURCE_FILE_ACCEPT, SOURCE_FILE_FORMATS_LABEL } from "@/utils/projects/source-files";
 import { EpisodeSourceSkeleton } from "../shared/StudioSkeleton";
 import { useStudio } from "../studio-context";
 
@@ -21,10 +20,10 @@ const AGENT_PASSAGE_LIMIT = 500;
 export default function EpisodeSourceView() {
   const { t } = useTranslation("dashboard");
   const { location, go } = useStudio();
-  const { meta, episode, items, at, begin, askAgent, canEdit, draft, paragraphs, focusShot, passage } = useScript();
+  const { meta, episode, items, at, begin, author, askAgent, canEdit, draft, paragraphs, focusShot, passage } = useScript();
   const { base, latest, setBase, setLatest, text, setText, sourceKind, setKind, selection, selectionEnd, select,
     patch, setPatch, busy, message, setMessage, stale, dirty, textChanged, kindChanged, editingText,
-    conflictingText, storyPrice, save, load, preview } = useEpisodeSource();
+    conflictingText, save, load, preview } = useEpisodeSource();
   const [editing, setEditing] = useState(false);
   const [incoming, setIncoming] = useState<File>();
   const file = useRef<HTMLInputElement>(null);
@@ -37,7 +36,7 @@ export default function EpisodeSourceView() {
   return (
     <fieldset disabled={busy || stale || !!draft} className="@container min-h-full min-w-0 space-y-2 p-2"
       onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); receive(e.dataTransfer.files[0]); }}>
-      {incoming && <Suspense><SourceImportDialog file={incoming} episode={episode} price={storyPrice}
+      {incoming && <Suspense><SourceImportDialog file={incoming} episode={episode}
         confirm={() => void preview(incoming)} close={() => setIncoming(undefined)} /></Suspense>}
       {message && (
         <p role="status" className="text-sm wrap-anywhere">
@@ -98,7 +97,6 @@ export default function EpisodeSourceView() {
               {t("common:save")}
             </Button>
           </div>}
-          {storyPrice !== null && <p className="text-sm text-muted-foreground">{t("source_story")}{storyPrice}</p>}
           {edit ? <Textarea className="min-h-64 leading-relaxed" aria-label={t("source_episode")} readOnly={!!patch}
             value={text} placeholder={t("source_drop") + " · " + SOURCE_FILE_FORMATS_LABEL}
             onChange={event => { setText(event.target.value); select(""); setMessage(""); }}
@@ -136,7 +134,7 @@ export default function EpisodeSourceView() {
               <Button size="sm" disabled={dirty || !canEdit} onClick={() => void begin(at(items.length - 1), selection, selectionEnd)}>
                 {t("script_from_source")}
               </Button>
-              <Button size="sm" variant="outline" disabled={dirty || longPassage} onClick={() => askAgent(selection)}>{t("source_send")}</Button>
+              <Button size="sm" variant="outline" disabled={dirty || longPassage || author.pending} onClick={() => askAgent(selection)}>{t("source_send")}</Button>
               <Button size="sm" variant="ghost" disabled={dirty} onClick={() => setPatch({ old_text: selection, new_text: selection })}>{t("source_replace")}</Button>
             </div>}
           </ShotPresence>}

@@ -36,6 +36,13 @@ export interface MarketSourceListResponse {
 }
 
 export interface MarketEntry {
+  title?: string | null;
+  icon_name?: string | null;
+  user_invocable?: boolean;
+  has_scripts?: boolean;
+  installed_anywhere?: boolean;
+  installed_global?: boolean;
+  installed_project?: boolean;
   source_id: number;
   source_display_name: string;
   type: string;
@@ -50,7 +57,7 @@ export interface MarketEntry {
   icon: string | null;
   min_app_version: string | null;
   min_app_version_satisfied: boolean;
-  installation: MarketEntryInstallation | null;
+  installation: MarketEntryInstallation | MarketSkillInstallation | null;
 }
 
 export interface MarketEntryListResponse {
@@ -59,6 +66,13 @@ export interface MarketEntryListResponse {
 }
 
 export type MarketInstallationState = "current" | "update_available" | "unavailable";
+
+export interface MarketSkillInstallation {
+  installed_version: string;
+  state: MarketInstallationState;
+  modified: boolean;
+  endpoint_id?: never;
+}
 
 export interface MarketEntryInstallation {
   endpoint_id: number;
@@ -100,14 +114,19 @@ export interface MarketEntryAggregate {
   installs: number;
   rating_count: number;
   rating_average: number | null;
+  my_rating?: number | null;
 }
 
 export type MarketSubmissionStatus = "open" | "merged" | "closed";
 
 export interface MarketSubmission {
-  endpoint_id: number;
-  endpoint_key: string;
-  endpoint_display_name: string;
+  entry_type?: "endpoint" | "skill";
+  title?: string;
+  scope?: "project" | "global" | null;
+  project_name?: string | null;
+  endpoint_id: number | null;
+  endpoint_key: string | null;
+  endpoint_display_name: string | null;
   type: string;
   slug: string;
   status: MarketSubmissionStatus;

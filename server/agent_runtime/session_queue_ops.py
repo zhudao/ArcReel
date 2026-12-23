@@ -9,8 +9,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from arcreel_catalog_core import ReasoningEffort
 from lib.agent.permissions import DEFAULT_PERMISSION_MODE, SESSION_ALLOWABLE_CATEGORIES, PermissionMode
 from lib.agent.protocols import AgentCredentialType, AgentSourceKind, WireProtocol
+from lib.db.base import DEFAULT_USER_ID
 from lib.db.models.session import SessionInput
 from lib.i18n import DEFAULT_LOCALE
+from lib.infra.api_errors import ConflictError
 from lib.infra.async_thread import settle_transaction
 from server.agent_runtime.driver import (
     ApprovalResolution,
@@ -31,6 +33,7 @@ from server.agent_runtime.session_models import (
     content_text,
     extract_title_from_content,
 )
+from server.agent_runtime.slash_commands import is_non_steerable_command
 
 if TYPE_CHECKING:
     from server.agent_runtime.session_manager import SessionManager
@@ -67,6 +70,7 @@ class SessionQueueOps:
         content: str | list[dict[str, Any]],
         *,
         locale: str = DEFAULT_LOCALE,
+        user_id: str = DEFAULT_USER_ID,
         user_entry: dict[str, Any] | None = None,
         episode_id: int | None = None,
         client_key: str | None = None,
@@ -116,12 +120,15 @@ class SessionQueueOps:
             reasoning_effort=reasoning_effort,
             permission_mode=permission_mode,
             locale=locale,
+            user_id=user_id,
         )
         try:
             await self._host.meta_store.create(
                 project_name,
                 session_id,
+                user_id=user_id,
                 title=resolved_title,
+                episode_id=episode_id,
                 fork_parent_session_id=fork_parent_session_id,
                 fork_anchor_uuid=fork_anchor_uuid,
                 source_kind=managed.source_kind,
@@ -214,7 +221,7 @@ class SessionQueueOps:
                     title = extract_title_from_content(content)
                 if title:
                     try:
-                        await self._host.meta_store.update_title(session_id, title)
+                        await self._host.meta_store.update_title(session_id, title, expected="")
                     except SQLAlchemyError, OSError:
                         logger.debug("persisting session title failed session_id=%s", session_id, exc_info=True)
 
@@ -371,6 +378,10 @@ class SessionQueueOps:
             raise QueuedMessageNotFoundError(mid)
         managed = await self._host._lifecycle.ensure_resident(sid, meta=meta, locale=locale)
         async with managed.send_lock:
+            if managed.status == "running" and is_non_steerable_command(
+                row.entry["content"], engine_kind=managed.engine_kind
+            ):
+                raise ConflictError("compact_must_wait")
             if (
                 managed.attention()
                 or managed.interrupt_requested

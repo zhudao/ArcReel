@@ -18,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import FrameType
 from typing import Any, Literal, Never
+from unittest.mock import patch
 
 import httpx2
 import uvicorn
@@ -121,6 +122,8 @@ def _run_uvicorn_with_bound_socket(app: Any, port: int, port_file: str | None) -
 
 
 def serve(port: int, data_dir: str, *, auth_enabled: bool = False, port_file: str | None = None) -> None:
+    os.environ.setdefault("ARCREEL_OFFICIAL_SERVICE_URL", "")
+
     from fastapi import APIRouter, FastAPI
 
     from lib.config.env_keys import PROVIDER_SECRET_KEYS
@@ -147,8 +150,8 @@ def serve(port: int, data_dir: str, *, auth_enabled: bool = False, port_file: st
     from server.agent_runtime.fake_driver import FakeEngineDriver, FakeTurnContext
     from server.agent_runtime.message_serialization import utc_now_iso
     from server.routers.agent.agent_config import get_driver_registry
+    from server.services import auxiliary_text
     from server.services.tasks.generation_tasks import voice_sample_resource_id
-    from server.services.tasks.text_tasks import execute_queued_text_task
 
     releases: dict[str, asyncio.Future[str]] = {}
     s3_objects: dict[tuple[str, str], tuple[bytes, str, str]] = {}
@@ -286,8 +289,6 @@ def serve(port: int, data_dir: str, *, auth_enabled: bool = False, port_file: st
 
     async def execute(task: dict[str, Any], *, claimed_provider_id: str) -> dict[str, Any]:
         del claimed_provider_id
-        if str(task.get("task_type") or "").startswith("text_"):
-            return await execute_queued_text_task(task)
         task_id = task["task_id"]
         outcome = await release_signal(task_id)
         if outcome == "failure":
@@ -348,6 +349,14 @@ def serve(port: int, data_dir: str, *, auth_enabled: bool = False, port_file: st
         prompt = ctx.content if isinstance(ctx.content, str) else json.dumps(ctx.content, ensure_ascii=False)
         model_name = ctx.handle.active_model or "claude-sonnet-4-6"
         reply_text = f"Agent reply: {prompt}"
+
+        if ctx.spec.role == "probe":
+            if isinstance(ctx.content, list) and any(block["type"] == "image" for block in ctx.content):
+                reply_text = "蓝灰色水彩"
+            elif prompt.startswith("Summarize the following story"):
+                reply_text = json.dumps({"synopsis": "雨夜古城停电。"})
+            else:
+                reply_text = prompt.rsplit("\n", 1)[-1]
 
         if prompt.startswith("MCP_WRITE_MEMORY:") and ctx.spec.mcp_url:
             spec_body = prompt.removeprefix("MCP_WRITE_MEMORY:")
@@ -438,7 +447,11 @@ def serve(port: int, data_dir: str, *, auth_enabled: bool = False, port_file: st
     backend.app.router.lifespan_context = fixture_lifespan
     backend.app.include_router(control)
     backend.create_generation_worker = lambda: GenerationWorker(executor=execute, resume_executor=resume)
-    uvicorn.run(backend.app, host="127.0.0.1", port=port)
+    with (
+        patch.object(auxiliary_text, "enumerate_candidates", return_value=([], {})),
+        patch.object(auxiliary_text, "default_driver_registry", get_driver_registry),
+    ):
+        uvicorn.run(backend.app, host="127.0.0.1", port=port)
 
 
 if __name__ == "__main__":

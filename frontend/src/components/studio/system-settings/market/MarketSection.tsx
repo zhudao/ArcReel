@@ -13,6 +13,8 @@ import type {
   MarketSubmission,
   OfficialServiceState,
 } from "@/types";
+import { AgentChoice } from "../agent/AgentChoice";
+import { MarketSkillDialog } from "./MarketSkillDialog";
 import { MarketBrowseTab } from "./MarketBrowseTab";
 import { aggregateKey } from "./market-keys";
 import { MarketInstallDialog } from "./MarketInstallDialog";
@@ -56,9 +58,13 @@ export function MarketSection() {
   const tabParam = params.get("tab");
   const tab = TABS.find((item) => item === tabParam) ?? "browse";
   const mediaParam = parseMarketMedia(params.get("media"));
+  const initialKind = mediaParam || params.get("type") === "endpoint" ? "endpoint" : "skill";
   const [sources, setSources] = useState<MarketSourceInfo[]>([]);
   const [sourcesLoaded, setSourcesLoaded] = useState(false);
   const [entries, setEntries] = useState<MarketEntry[] | null>(null);
+  const [project, setProject] = useState<string>();
+  const [projects, setProjects] = useState<{ name: string; title: string }[]>([]);
+  const [loadedProject, setLoadedProject] = useState<string>();
   const [entriesFailed, setEntriesFailed] = useState(false);
   const [refreshingIds, setRefreshingIds] = useState<ReadonlySet<number>>(new Set());
   const [refreshingAll, setRefreshingAll] = useState(false);
@@ -105,9 +111,12 @@ export function MarketSection() {
   useEffect(() => {
     if (!sourcesLoaded) return;
     const controller = new AbortController();
-    API.listMarketEntries({ signal: controller.signal })
+    API.listMarketEntries({ type: "all", project, signal: controller.signal })
       .then((response) => {
-        if (!controller.signal.aborted) setEntries(response.entries);
+        if (!controller.signal.aborted) {
+          setLoadedProject(project);
+          setEntries(response.entries);
+        }
       })
       .catch((err: unknown) => {
         if (!controller.signal.aborted) {
@@ -116,7 +125,20 @@ export function MarketSection() {
         }
       });
     return () => controller.abort();
-  }, [sourcesLoaded, sourcesKey, installationRevision, pushToast, t]);
+  }, [sourcesLoaded, sourcesKey, installationRevision, project, pushToast, t]);
+
+  const hasSkills = entries?.some((item) => item.type === "skill") ?? false;
+  useEffect(() => {
+    if (!hasSkills) return;
+    const controller = new AbortController();
+    API.listProjects({ signal: controller.signal }).then(
+      (response) => { if (!controller.signal.aborted) setProjects(response.projects); },
+      (err: unknown) => {
+        if (!controller.signal.aborted) pushToast(t("market_action_failed", { message: errMsg(err) }), "error");
+      },
+    );
+    return () => controller.abort();
+  }, [hasSkills, pushToast, t]);
 
   const officialController = useRef<AbortController | null>(null);
   const loadOfficial = useCallback(async () => {
@@ -142,7 +164,7 @@ export function MarketSection() {
   useEffect(() => {
     if (!officialEnabled || !sourcesLoaded) return;
     const controller = new AbortController();
-    API.listMarketEntryAggregates({ signal: controller.signal })
+    API.listMarketEntryAggregates({ type: "all", signal: controller.signal })
       .then(({ items }) => {
         if (controller.signal.aborted) return;
         setAggregates(new Map(items.map((item) => [aggregateKey(item.source_id, item.slug), item])));
@@ -223,10 +245,24 @@ export function MarketSection() {
   const sourcesById = useMemo(() => new Map(sources.map((source) => [source.id, source])), [sources]);
   const shownAggregates = officialEnabled ? aggregates : NO_AGGREGATES;
   const shownSubmissions = officialEnabled ? submissions : null;
+  const skillEntry = selected?.type === "skill"
+    ? entries?.find((item) => item.source_id === selected.source_id && item.slug === selected.slug && item.type === "skill")
+    : null;
+  const destination = (disabled = false) => hasSkills && (
+    <AgentChoice inline label={t("market_skill_destination")} value={project ?? ""} disabled={disabled}
+      items={[
+        { value: "", label: t("skills_scope_global") },
+        ...projects.map((item) => ({ value: item.name, label: item.title || item.name })),
+      ]}
+      onChange={(value) => setProject(value || undefined)} />
+  );
 
   return (
     <div className="flex flex-col gap-6">
-      <h2 className="text-xl font-semibold tracking-tight">{t("market_section_title")}</h2>
+      <header className="space-y-1">
+        <h2 className="text-xl font-semibold tracking-tight">{t("market_section_title")}</h2>
+        <p className="text-sm text-muted-foreground">{t("market_section_desc")}</p>
+      </header>
 
       {officialEnabled && official?.notice_seen === false && (
         <OfficialServiceNotice
@@ -251,10 +287,12 @@ export function MarketSection() {
         </div>
         <TabsContent value="browse" className="mt-2">
           <MarketBrowseTab
-            key={mediaParam ?? "all"}
+            key={mediaParam ?? initialKind}
+            initialKind={initialKind}
+            officialEnabled={officialEnabled}
             initialMedia={mediaParam}
             sources={sources}
-            entries={entries}
+            entries={loadedProject === project ? entries : null}
             failed={entriesFailed}
             aggregates={shownAggregates}
             refreshingIds={refreshingIds}
@@ -288,7 +326,24 @@ export function MarketSection() {
         </TabsContent>
       </Tabs>
 
-      {selected && (
+      {skillEntry && (
+        <MarketSkillDialog
+          key={`${skillEntry.source_id}/${skillEntry.slug}/${skillEntry.version}`}
+          entry={skillEntry}
+          myRating={shownAggregates.get(aggregateKey(skillEntry.source_id, skillEntry.slug))?.my_rating}
+          project={project}
+          destination={destination}
+          loaded={loadedProject === project}
+          official={officialEnabled && sourcesById.get(skillEntry.source_id)?.kind === "official"}
+          onRated={() => setAggregatesRevision((revision) => revision + 1)}
+          onClose={() => setSelected(null)}
+          onInstalled={() => {
+            setInstallationRevision((revision) => revision + 1);
+            setSelected(null);
+          }}
+        />
+      )}
+      {selected && selected.type === "endpoint" && (
         <MarketInstallDialog
           key={`${selected.source_id}/${selected.slug}`}
           entry={selected}

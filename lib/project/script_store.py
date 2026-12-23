@@ -17,8 +17,9 @@ from lib.config.model_setting_keys import PROJECT_MODEL_SETTING_KEYS
 from lib.episode.episode_paths import episode_script_filename, episode_source_path
 from lib.episode.episode_sources import SOURCE_ORIGIN_FIELD, SourceOrigin, episode_entry, episode_source_origin
 from lib.episode.source_text import normalize_source_text
+from lib.infra.content_digest import canonical_json_digest
 from lib.infra.data_root_layout import PROJECT_NAME_PATTERN, is_project_dir
-from lib.infra.json_io import atomic_write_bytes, atomic_write_json, load_json, load_json_or_none
+from lib.infra.json_io import atomic_write_bytes, atomic_write_json, load_json_or_none
 from lib.infra.project_write_journal import active_journal
 from lib.infra.validation_messages import default_translate
 from lib.project.asset_types import ensure_project_asset_namespace, resolve_asset_key
@@ -36,7 +37,7 @@ from lib.script.item_ids import (
 from lib.script.reference_video.duration_migration import migrate_script_unit_durations
 from lib.script.script_document import build_blank_script
 from lib.script.script_editor import ScriptEditError, resolve_items
-from lib.script.script_history import HistoryConflict, ScriptChange, record_script_change, script_revision
+from lib.script.script_history import ScriptChange, record_script_change, script_revision
 from lib.script.script_models import get_generated_assets
 from lib.script.source_anchors import link_source, remap_source
 
@@ -417,7 +418,12 @@ class ProjectScriptStore(ProjectStore):
             if not path.parent.is_symlink() and not path.is_symlink() and path.is_file():
                 project = self._read_project_raw_unlocked(project_name)
                 if episode_source_origin(episode_entry(project, episode) or {}) is SourceOrigin.OWN:
-                    link_source(script, normalize_source_text(path.read_text(encoding="utf-8")), before_script)
+                    text = normalize_source_text(path.read_text(encoding="utf-8"))
+                    digest = metadata["revision_source_digest"] = canonical_json_digest(text)
+                    restored = change.restored_source_digests if change else {}
+                    link_source(
+                        script, text, before_script, stale_ids={i for i, old in restored.items() if old != digest}
+                    )
         record_script_change(scripts_dir.parent, before_script, script, change)
         self._persist_script_json(output_path, script)
 
@@ -536,21 +542,6 @@ class ProjectScriptStore(ProjectStore):
         undo.callback(atomic_write_bytes, path, raw, journal=False)
         self._persist_script_json(path, script)
         return True
-
-    def complete_writing_locked(self, project_name: str, filename: str, script: dict, completed: dict) -> None:
-        """调用者持脚本锁和项目锁。撤销读取前一版快照，须与正式稿同步收尾，不增加修订。"""
-        root = self.get_project_path(project_name)
-        path = Path(self._safe_subpath(root / "scripts", filename))
-        store = RevisionStore(root, "script", str(script["episode"]))
-        with store.locked_latest_path(script_revision(script)) as snapshot_path:
-            snapshot = load_json(snapshot_path)
-            if snapshot["metadata"]["writing"] != script["metadata"]["writing"]:
-                raise HistoryConflict
-            snapshot["metadata"]["writing"] = completed
-            script = {**script, "metadata": {**script["metadata"], "writing": completed}}
-            with formal_write_transaction(path, snapshot_path):
-                atomic_write_json(snapshot_path, snapshot)
-                self._persist_script_json(path, script)
 
     @contextmanager
     def locked_episode_script(
@@ -1063,7 +1054,6 @@ class ProjectScriptStore(ProjectStore):
         return {
             "scene_id": scene_id,
             "duration_seconds": duration_seconds,
-            "segment_break": False,
             "characters_in_scene": [],
             "scenes": [],
             "props": [],
@@ -1117,7 +1107,6 @@ class ProjectScriptStore(ProjectStore):
         scene["generated_assets"] = assets
 
         top_level_defaults = {
-            "segment_break": False,
             "characters_in_scene": [],
             "scenes": [],
             "props": [],

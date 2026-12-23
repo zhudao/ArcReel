@@ -22,11 +22,6 @@ export interface GlobalModelDefaults {
   image: string;
   imageT2I: string;
   imageI2I: string;
-  textDefault: string;
-  textSimple: string;
-  textComplex: string;
-  textReasoningSimple?: string;
-  textReasoningComplex?: string;
   auto?: AutoBackendsResponse | null;
 }
 
@@ -40,7 +35,7 @@ export type ProjectStyle =
       file: File | null;
     };
 
-/** 故事设定：分集规划与写稿的上下文，首次导入原文时自动生成一次，之后由作者编辑。 */
+/** 故事设定：分集规划与写稿的上下文。 */
 export const STORY_FIELDS = ["synopsis", "genre", "theme", "world_setting"] as const;
 export type StoryField = (typeof STORY_FIELDS)[number];
 export type StorySetting = Record<StoryField, string>;
@@ -223,11 +218,6 @@ export function deriveForm(
     imageBackendDefault: str(project.default_image_backend),
     imageBackendT2I: str(project.image_provider_t2i),
     imageBackendI2I: str(project.image_provider_i2i),
-    textBackendDefault: str(project.default_text_backend),
-    textBackendSimple: str(project.text_backend_simple),
-    textBackendComplex: str(project.text_backend_complex),
-    textReasoningEffortSimple: str(project.text_reasoning_effort_simple),
-    textReasoningEffortComplex: str(project.text_reasoning_effort_complex),
   };
 
   const executingVb = executingVideoModel(models, globals, route === "reference_video");
@@ -341,11 +331,6 @@ function fullProjectPatch(
     narration_speed: narration.narrationSpeed,
     ...(facts.generationRoute === "reference_video" ? { character_voice_binding: value.voiceBinding } : {}),
     speech_rate_units_per_second: value.speechRate,
-    default_text_backend: models.textBackendDefault || null,
-    text_backend_simple: models.textBackendSimple || null,
-    text_backend_complex: models.textBackendComplex || null,
-    text_reasoning_effort_simple: models.textReasoningEffortSimple || null,
-    text_reasoning_effort_complex: models.textReasoningEffortComplex || null,
     aspect_ratio: value.aspectRatio || undefined,
     ...(facts.contentMode === "ad"
       ? value.adTargetDuration !== null

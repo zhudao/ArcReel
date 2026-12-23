@@ -119,7 +119,7 @@ Then open **Settings**.
 
 ### 3.1 Configure Unified Providers and Default Models {#configure-media-providers}
 
-Add keys under Settings → Providers & Models (different plans from the same vendor, such as Pay-as-you-go and Plan / Subscription, can be configured independently with their own billing mode), enable the text, image, video, or audio models you need, and choose global defaults under Settings → Providers & Models → Default models. Before creating the project, check that the video model supports your [generation route](./workflows.md#video-production-routes). Enabled text models on supported API protocols with an available Harness driver become available to ArcReel Agent automatically (excluding service-account channels such as Vertex AI); see [Configuration Layers](./providers.md#configuration-layers) for global and project precedence. The default Docker image pre-bundles the Pi CLI so unified provider API-key users work out of the box; if you want to use Claude Code, Codex, or Antigravity, install or configure the matching CLI under Settings → Agent → Harness.
+Add keys under Settings → Providers & Models (different plans from the same vendor, such as Pay-as-you-go and Plan / Subscription, can be configured independently with their own billing mode), enable the text, image, video, or audio models you need, and choose image, video and narration defaults under Settings → Providers & Models → Default models. Text authoring uses the Agent selected in the project conversation. Before creating the project, check that the video model supports your [generation method](./workflows.md#video-production-routes). Enabled text models on supported API protocols with an available Harness driver become available to ArcReel Agent automatically (excluding service-account channels such as Vertex AI); see [Configuration Layers](./providers.md#configuration-layers) for global and project precedence. The default Docker image pre-bundles the Pi CLI so unified provider API-key users work out of the box; if you want to use Claude Code, Codex, or Antigravity, install or configure the matching CLI under Settings → Agent → Harness.
 
 ### 3.2 Confirm Agent CLI Readiness and Optional Direct Connections {#configure-assistant}
 
@@ -139,7 +139,7 @@ Narration and drama projects without episodes open in **Source & episodes**. Pro
 
 #### Novel {#source-novel}
 
-Select **Novel**. Choose a file, drop it onto the text area, or paste text. After creation, open **Source & episodes** to split the full source. On the first import, ArcReel tries once to generate the story setting (synopsis, genre, theme, and world) with the text model. This may incur charges. The source stays saved if generation fails. If the story setting is empty, select **Generate story setting with AI** to retry or **Fill in manually** in the right panel of **Source & episodes**. ArcReel does not automatically overwrite the story setting afterward.
+Select **Novel**. Choose a file, drop it onto the text area, or paste text. After creation, open **Source & episodes** to split the full source. You can import text without a model. In the right panel, select **Fill in manually** or **Generate story setting with AI**. The latter sends a request to the project Agent to read the source and save the setting.
 
 In the project sidebar, open **Project Settings → Basics**, edit the story setting, and click **Save**. Future episode planning and script writing use the new setting. Existing scripts stay unchanged. If another window saves the same field first, your edits remain in the form. Copy any text you want to keep before clicking **Discard changes** to see the latest version.
 
@@ -149,7 +149,7 @@ If the original already contains scenes and dialogue, choose **Existing screenpl
 
 #### One-line Idea {#source-idea}
 
-Enter a project title and click **Create and start shaping**. If you leave the idea blank, the project title becomes the starting idea. Review or edit the prefilled message in the new Agent session for Episode 1, then send it. Follow the Agent’s replies live in **Story draft** as it asks questions and proposes an outline. Once you confirm it, the Agent saves the prose as a novel under **Script → Episode source**. If prompted to approve the write, check the text and episode first.
+Enter a project title and click **Create and start shaping**. The new Episode 1 session starts with your idea or, if blank, the project title. The default message asks the Agent to pose one question at a time and save the prose as the episode source once you approve the outline. Follow the replies in **Story draft**. To skip the prose, edit the message before sending it. Try "Write the opening scene directly from this idea. Keep the ending unresolved. Write shots only, without generating images."
 
 #### Blank Project {#source-blank}
 
@@ -167,13 +167,13 @@ Choose **Import from backup** and select your project ZIP. Review any upgrade no
 
 Enter the project title and adjust the content mode, aspect ratio, and video generation method as needed. Novels default to Narration/Commentary. Screenplays, ideas, and blank projects default to Drama. Once you choose a content mode, switching starting points preserves it. Video generation defaults to Storyboard to Video. The content mode determines the script structure independently of the source type. The generation method determines whether to create storyboard images first or generate video directly from references. **You cannot change the content mode or video generation method after creation.** See the [mode selection table](./workflows.md#mode-selection-table).
 
-You can adjust the visual style, models, and voiceover in project settings. If source import or episode creation fails after the project has been created, retry in the dialog or open the existing project to check its contents.
+You can adjust the visual style, models, and voiceover in project settings. After saving a style reference, select **Extract style with Agent** to send the image to the project conversation. Choose an Agent that accepts images. If source import or episode creation fails after the project has been created, retry in the dialog or open the existing project to check its contents.
 
 ## 5. Run the Workflow with the Agent {#run-workflow-with-assistant}
 
 Open an Agent session from the project sidebar. Send a short message and check that the Agent responds.
 
-**Project assets** in the sidebar is shared across episodes. You can add characters and scenes before creating an episode. Narration and drama projects also have **Source & episodes**, where you can import the full text. If the project has no source files or episodes, import a novel or screenplay or select **Start Episode 1 directly**. The first import automatically analyzes the story setting. To provide your own details first, select **Fill in manually** and save. Importing preserves your saved details.
+**Project assets** in the sidebar is shared across episodes. You can add characters and scenes before creating an episode. Narration and drama projects also have **Source & episodes**, where you can import the full text. If the project has no source files or episodes, import a novel or screenplay or select **Start Episode 1 directly**. To provide your own details first, select **Fill in manually** and save. Importing preserves your saved details.
 
 After you import a file or create an episode, use **Story setting & episodes** on the right to edit the story setting, track episode progress and see imported files. When space is tight, select **Open story setting & episodes** in the top bar. Select **+** (**New episode**) beside **Episodes** in the sidebar to open a new episode. Use the menu on a sidebar episode to rename, move or delete it. Review the impact list before confirming deletion.
 
@@ -181,7 +181,7 @@ Inside an episode, the top bar switches between **Script**, **Storyboard** and *
 
 In **Script**, click the episode title in the header to rename it. Press Enter to save or Esc to discard the change. Drag the divider to the right of the Agent panel or to the left of the inspector to resize it. You can also focus the divider with Tab and use the left and right arrow keys. Your device remembers each width. Double-click the divider to restore the default.
 
-Work through the process in stages instead of asking it to "generate the entire final video" at once.
+One project Agent can split episodes, register assets, write the script, review footage and export the video. For a first test, try "Adapt the opening scene only. Register the characters and location, write the shots, then check the pacing. Hold off on images." Once the direction works, try "Generate missing asset sheets and videos for this episode, then edit and export the final cut." Generation may cost money. Check [session permissions](./agent-engines.md#session-permissions) first.
 
 ### 5.1 Content Analysis {#content-analysis}
 
@@ -189,9 +189,9 @@ Tell the Agent the aspect ratio, audience, and target duration. In Narration or 
 
 ### 5.2 Episodes and Script {#episodes-and-script}
 
-For a long work, open **Source & episodes** and import the book. Click where you want an episode to end, check the marker and character count, then choose **Create episode N up to here**. You can also select **Split with AI** and review the scope and cost before confirming. Both options append episodes. Select **Import** to add chapters after any text still waiting to be split. Editing, moving or deleting an episode leaves the split position unchanged. Writing and splitting work without a video model.
+For a long work, open **Source & episodes** and import the book. Click where you want an episode to end, check the marker and character count, then choose **Create episode N up to here**. You can also select **Split with AI** and follow the Agent’s progress in the project conversation. Both options append episodes. Select **Import** to add chapters after any text still waiting to be split. Editing, moving or deleting an episode leaves the split position unchanged. Writing and splitting work without a video model.
 
-In **Compare**, select the paragraph number on a shot card to find its source passage. If the excerpt is missing, the shot shows **Not linked yet**. Use a selection to create a shot or append it to your Agent draft for review before sending.
+In **Compare**, select the paragraph number on a shot card to find its source passage. If the excerpt is missing, the shot shows **Not linked yet**. Use a selection to create a shot or send it directly to the project Agent to break it into shots.
 
 If another window or the Agent changed this episode’s source, your input stays in the editor. Review the latest text before saving again. Only the current source is kept.
 
@@ -207,11 +207,15 @@ To try an image or video, open **Materials** and enter a prompt at the bottom. T
 
 For Storyboard to Video, write visual prompts for a few shots and produce their storyboard images. Check the composition and assets before generating more. For Reference to Video, go to [Video Clips](#video-clips).
 
+In the storyboard stage, select a shot without an image. The frame uses the project aspect ratio and shows the shot ID and prompt. Click **Generate storyboard image**, choose **Pick storyboard** to use an existing image, or drop an image into the frame.
+
+If a generation button is disabled, check the hint below the generate button in the inspector. You can select an available model for this shot in the inspector. If no models are available, click **Set up** to open **Providers** in global settings. Return to the same shot after configuring a provider.
+
 ### 5.5 Video Clips {#video-clips}
 
 Select a shot in **Storyboard**. If the video model offers a continuous range of at least five whole-second values, drag the slider or enter the duration in seconds in the inspector. Press Enter or leave the field to bring an out-of-range value back to the nearest limit. Click **Save** to keep the change.
 
-Generate one video first: in Storyboard to Video, pick a shot and generate from its selected storyboard image; in Reference to Video, pick a video clip entry and generate from the images and other references in the script. Review motion, duration, and audio before submitting the remaining clips. See [Generation Routes](./workflows.md#video-production-routes) for grids and reference selection.
+Generate one video first: in Storyboard to Video, pick a shot and generate from its selected storyboard image; in Reference to Video, pick a video clip entry and generate from the images and other references in the script. Review motion, duration, and audio before submitting the remaining clips. See [Generation methods](./workflows.md#video-production-routes) for grids and reference selection.
 
 Links to storyboards or video units in Agent replies can be opened in a new tab or pasted into the address bar. When the episode page loads, it selects the linked unit and scrolls it into view. If the link includes a timestamp, the preview seeks to that point.
 
@@ -225,7 +229,7 @@ In a Narration project, select TTS narration in Project Settings and choose the 
 
 The **Next step** button in the header shows the current pending count; click it to open the list grouped by stage, then select an item to jump straight to that gap. After jumping to a different location, choose **Back to where I was** to return.
 
-Open **Tasks** in the project sidebar to see running, queued, failed, and completed tasks. When you cancel a queued task, review any affected dependencies before confirming. Bulk cancellation applies only to queued tasks in the current project. Tasks that have started cannot be cancelled. Open **Tasks** in the lobby header to see tasks across projects.
+Open **Tasks** in the project sidebar to see running, queued, failed, and completed tasks. When you cancel a queued task, review any affected dependencies before confirming. Bulk cancellation applies only to queued tasks in the current project. Tasks that have started cannot be cancelled. Open **Tasks** in the lobby header to see tasks across projects. Each lobby row identifies the project or global library. Click any task with a destination to open its shot, asset, or stage, even while the task is queued or running.
 
 Open **Global settings → Usage & cost** to see calls in progress, outcomes, usage, and reference costs. If the active task list is marked incomplete, it shows only some of the queued and running tasks. The estimate covers only eligible targets for this operation. You can still submit when the price is unknown.
 

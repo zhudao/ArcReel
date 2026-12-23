@@ -81,6 +81,7 @@ MESSAGES = {
     "val_utterance_speaker_type": "{prefix} speaker must be a string or null",
     "val_utterance_dialogue_speaker": "{prefix} dialogue must carry a non-empty speaker",
     "val_utterance_voiceover_speaker": "{prefix} voiceover must not carry a speaker",
+    "val_unit_speech_overflow": "Speech in {prefix} takes an estimated {spoken:.1f}s, longer than the {duration}s shot.",
     "val_scene_speech_overflow": (
         "{prefix}: estimated speech runs {spoken:.1f}s, exceeding the {duration}s scene duration by more than "
         "{tolerance:.0%} (tolerance ceiling {budget:.1f}s); long dialogue may not fit or may sound rushed "
@@ -399,6 +400,11 @@ MESSAGES = {
         "{path_expression} uses a wildcard: an object wildcard takes the first member only, "
         "and key order may differ between the preview and the backend"
     ),
+    "val_market_skill_manifest": "Skill files, hashes or metadata do not match the skill directory.",
+    "val_market_skill_frontmatter": "Check the YAML header in SKILL.md. Set name to {slug}, provide a description and use x.y.z for version.",
+    "val_market_skill_size": "Limit the skill to 256 files and 32 MiB in total. SKILL.md must be at most 512 KiB.",
+    "val_market_skill_secret": "Possible embedded credentials. Remove keys, passwords or tokens before sharing.",
+    "val_market_index_too_large": "The index is {size} bytes, over the {limit}-byte limit",
     "val_market_index_unreadable": "Cannot read the index file: {detail}",
     "val_market_unsupported_schema_version": "Index schema_version {version} is newer than the supported {supported}",
     "val_market_missing_field": "Missing required field: {field}",

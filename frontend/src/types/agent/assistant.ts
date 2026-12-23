@@ -122,6 +122,7 @@ export interface ActiveAgentSessionsResponse {
 }
 
 export interface SessionMeta extends SessionRuntime {
+  episode_id?: number | null;
   id: string;
   project_name: string;
   title: string;
@@ -376,9 +377,19 @@ export interface EntriesResponse {
 }
 
 export interface SkillInfo {
+  trigger?: string;
+  kind?: "command" | "skill";
+  argument_hint?: string;
   name: string;
   description: string;
-  scope: "project" | "user";
+  scope: "builtin" | "global" | "project" | "unmanaged" | "user" | "engine";
+  title?: string;
+  metadata?: { title?: string };
+  short_description?: string;
+  user_invocable?: boolean;
+  source_type?: string;
+  modified?: boolean;
+  has_scripts?: boolean;
   path: string;
   icon?: string;
 }

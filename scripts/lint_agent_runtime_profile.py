@@ -2,7 +2,7 @@
 """Static integrity checks for the materialized Agent Runtime Profile.
 
 校验范围限于能对照代码真相源的结构：frontmatter 与变体身份、按创作类型物化后的
-Markdown 指针可达性、`mcp__arcreel__*` 工具名是否已注册、eval id 是否唯一，以及 eval 点名的
+Markdown 指针可达性、`mcp__arcreel__*` 工具名是否对内嵌会话开放、eval id 是否唯一，以及 eval 点名的
 skill 与工具是否仍存在。
 档案散文本身不做措辞校验——越界行为（如直改正式脚本）由 ``AgentAccessPolicy``
 在工具边界上拒绝，不靠对散文做黑名单。
@@ -24,7 +24,7 @@ from lib.agent.profile_manifest import (
     ProfileMisconfiguredError,
     resolve_profile_files_for_mode,
 )
-from server.agent_toolset.toolset import ARCREEL_MCP_TOOL_IDS
+from server.agent_toolset.toolset import SESSION_ALLOWED_TOOL_IDS
 
 _MCP_RE = re.compile(r"mcp__arcreel__([a-zA-Z0-9_*.-]+)")
 _MCP_SENTENCE_PUNCTUATION = ".,;:!?"
@@ -152,13 +152,15 @@ def _validate_eval_targets(label: str, record: dict[str, object], skills: set[st
 def _validate_evals(profile_dir: Path, registered_tools: set[str], errors: list[str]) -> None:
     seen: dict[object, Path] = {}
     skills = _skill_names(profile_dir)
-    for path in sorted(profile_dir.rglob("*.json")):
-        if "eval" not in path.as_posix().lower():
-            continue
+    eval_dir = profile_dir.parent / "evals" / profile_dir.name
+    paths = [path for path in profile_dir.rglob("*.json") if "eval" in path.relative_to(profile_dir).as_posix().lower()]
+    paths.extend(eval_dir.rglob("*.json"))
+    for path in sorted(paths):
+        label = path.relative_to(profile_dir.parent)
         try:
             payload = json.loads(path.read_text(encoding="utf-8"), parse_constant=_reject_json_constant)
         except (OSError, UnicodeError, ValueError) as exc:
-            errors.append(f"{path.relative_to(profile_dir)}: invalid eval JSON: {exc}")
+            errors.append(f"{label}: invalid eval JSON: {exc}")
             continue
         records: list[object]
         if isinstance(payload, list):
@@ -171,23 +173,16 @@ def _validate_evals(profile_dir: Path, registered_tools: set[str], errors: list[
             if not isinstance(record, dict) or "id" not in record:
                 continue
             eval_id = record["id"]
-            errors.extend(
-                _validate_eval_targets(
-                    f"{path.relative_to(profile_dir)}: eval {eval_id!r}", record, skills, registered_tools
-                )
-            )
+            errors.extend(_validate_eval_targets(f"{label}: eval {eval_id!r}", record, skills, registered_tools))
             try:
                 duplicate = eval_id in seen
             except TypeError:
-                errors.append(f"{path.relative_to(profile_dir)}: eval id must be a scalar")
+                errors.append(f"{label}: eval id must be a scalar")
                 continue
             if duplicate:
-                errors.append(
-                    f"{path.relative_to(profile_dir)}: duplicate eval id {eval_id!r} "
-                    f"(first in {seen[eval_id].relative_to(profile_dir)})"
-                )
+                errors.append(f"{label}: duplicate eval id {eval_id!r} (first in {seen[eval_id]})")
             else:
-                seen[eval_id] = path
+                seen[eval_id] = label
 
 
 def lint_profile(profile_dir: Path, *, registered_tools: set[str] | None = None) -> list[str]:
@@ -196,7 +191,7 @@ def lint_profile(profile_dir: Path, *, registered_tools: set[str] | None = None)
     if not profile_dir.is_dir():
         return [f"profile directory does not exist: {profile_dir}"]
     _validate_metadata(profile_dir, errors)
-    tool_ids = set(ARCREEL_MCP_TOOL_IDS) if registered_tools is None else registered_tools
+    tool_ids = set(SESSION_ALLOWED_TOOL_IDS) if registered_tools is None else registered_tools
     for mode in sorted(VALID_CONTENT_MODES):
         _validate_projection(profile_dir, cast(ContentMode, mode), tool_ids, errors)
     _validate_evals(profile_dir, tool_ids, errors)

@@ -18,9 +18,6 @@ function makeConfigResponse(
     settings: {
       default_video_backend: "gemini/veo-3",
       default_image_backend: "gemini/imagen-4",
-      default_text_backend: "gemini/gemini-3-flash",
-      text_backend_simple: "",
-      text_backend_complex: "",
       video_generate_audio: true,
       video_poll_timeout_seconds: 3600,
       agent_configured: true,
@@ -92,7 +89,7 @@ describe("SystemSettingsLayout", () => {
     vi.spyOn(API, "getSystemConfig").mockResolvedValue(makeConfigResponse());
     vi.spyOn(API, "getProviders").mockResolvedValue(makeProviders());
     vi.spyOn(API, "listCustomProviders").mockResolvedValue({ providers: [] });
-    vi.spyOn(API, "getAutoBackends").mockResolvedValue({ t2i: null, i2i: null, i2v: null, r2v: null, text: null });
+    vi.spyOn(API, "getAutoBackends").mockResolvedValue({ t2i: null, i2i: null, i2v: null, r2v: null });
     vi.spyOn(API, "getRecommendationChanges").mockResolvedValue({ changes: [] });
     vi.spyOn(API, "getSystemVersion").mockResolvedValue(makeVersionResponse());
     vi.spyOn(API, "getProviderConfig").mockResolvedValue({
@@ -105,6 +102,16 @@ describe("SystemSettingsLayout", () => {
       supports_base_url: false,
     } as never);
     vi.spyOn(API, "listCredentials").mockResolvedValue({ credentials: [] });
+  });
+
+  it("技能市场深链选中独立的 AI 导航项", async () => {
+    vi.spyOn(API, "listMarketSources").mockResolvedValue({ sources: [] });
+    vi.spyOn(API, "refreshMarketSources").mockResolvedValue({ sources: [] });
+    vi.spyOn(API, "listMarketEntries").mockResolvedValue({ entries: [], app_version: null });
+    vi.spyOn(API, "getOfficialService").mockResolvedValue({ enabled: false, available: false, instance_id: null, notice_seen: true });
+    renderPage("/app/settings", "section=market");
+    expect(screen.getByRole("link", { name: "技能市场" })).toHaveAttribute("aria-current", "page");
+    expect(await screen.findByRole("button", { name: "创作技能" })).toBeVisible();
   });
 
   it("旧外观链接打开通用页，在主题预览卡中切换主题", async () => {
@@ -120,7 +127,7 @@ describe("SystemSettingsLayout", () => {
     vi.mocked(API.getProviders).mockResolvedValue({ providers: [] });
     renderPage("/app/settings", "section=providers");
     const notice = within(await screen.findByRole("note", { name: "配置不完整" }));
-    for (const [label, cap] of [["视频", "video"], ["图片", "image"], ["文本", "text"]]) {
+    for (const [label, cap] of [["视频", "video"], ["图片", "image"]]) {
       expect(notice.getByRole("link", { name: `未配置支持${label}生成的供应商` }))
         .toHaveAttribute("href", `/app/settings?section=providers&cap=${cap}`);
     }
@@ -134,13 +141,12 @@ describe("SystemSettingsLayout", () => {
       ...makeProviders({ id: "modelgo", display_name: "ModelGo", description: "多模型平台。首充最高赠25$", status: "unconfigured", sponsor, media_types: ["audio"] }).providers,
     ] });
     renderPage("/app/settings", "section=providers&cap=audio");
-    const notice = await screen.findByRole("note", { name: "配置不完整" });
     const subtitle = await screen.findByText("多模型平台。首充最高赠25$");
     expect(subtitle).toHaveAttribute("title", subtitle.textContent);
     expect(subtitle).toHaveClass("truncate");
     expect(await screen.findByRole("link", { name: /官网/ })).toHaveAttribute("href", sponsor.url);
     expect(screen.queryByText("Google Gemini")).not.toBeInTheDocument();
-    await user.click(within(notice).getByRole("link", { name: "未配置支持文本生成的供应商" }));
+    await user.click(screen.getByRole("link", { name: "文本" }));
     expect(screen.getByRole("link", { name: "文本" })).toHaveAttribute("aria-current", "page");
     await user.click(screen.getByRole("link", { name: "全部" }));
     expect(screen.getByRole("link", { name: /成为赞助商/ })).toHaveAttribute("href", "mailto:support@arc-reel.com");

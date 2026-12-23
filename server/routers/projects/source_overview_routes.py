@@ -23,13 +23,15 @@ from lib.infra.async_thread import (
 from lib.project.project_change_hints import project_change_source
 from lib.project.project_manager import EpisodeScriptReboundError, get_project_manager
 from server.http.dependencies import require_project_migration_ok
-from server.http.i18n import DisplayNamesCatalog, Translator
+from server.http.i18n import Translator
 from server.routers.episodes._episode_source_errors import episode_source_http_error
-from server.routers.projects._source_uploads import extract_uploaded_source_text, initial_overview
+from server.routers.projects._source_uploads import extract_uploaded_source_text
 from server.routers.projects.schemas import (
     UpdateEpisodeRequest,
     UpdateOverviewRequest,
 )
+from server.services.project.story_overview import generate_overview
+from server.services.project.style_reference import describe_style
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -105,13 +107,11 @@ async def get_episode_source(name: str, episode: int, _t: Translator):
 
 
 @router.put("/projects/{name}/episodes/{episode}/source", dependencies=[Depends(require_project_migration_ok)])
-async def update_episode_source(name: str, episode: int, req: SourceEdit, _t: Translator, names: DisplayNamesCatalog):
+async def update_episode_source(name: str, episode: int, req: SourceEdit, _t: Translator):
     try:
         with project_change_source("webui"):
             manager = get_project_manager()
-            result = await run_sync_transaction(set_episode_source_text, manager, name, episode, req, importing=True)
-            extra = await initial_overview(manager, name, _t, names) if result.first_import else {}
-            return {**result.model_dump(), **extra}
+            return await run_sync_transaction(set_episode_source_text, manager, name, episode, req)
     except EpisodeSourceError as exc:
         raise episode_source_http_error(exc, _t, episode=episode) from exc
     except FileNotFoundError as exc:
@@ -151,15 +151,6 @@ async def cut_source(name: str, req: SplitRequest, _t: Translator):
         raise episode_source_http_error(exc, _t) from exc
 
 
-@router.post("/projects/{name}/overview/generate", dependencies=[Depends(require_project_migration_ok)])
-async def generate_overview(name: str, _t: Translator, names: DisplayNamesCatalog):
-    """按需补全空白故事设定，保留已保存的内容。"""
-    manager = get_project_manager()
-    if not await asyncio.to_thread(manager.project_exists, name):
-        raise NotFoundError("project_not_found", name=name)
-    return await initial_overview(manager, name, _t, names, include_updated_at=True)
-
-
 @router.patch("/projects/{name}/overview", dependencies=[Depends(require_project_migration_ok)])
 async def update_overview(name: str, req: UpdateOverviewRequest, _t: Translator):
     """手动编辑故事设定。在项目锁内按字段核对提交方读到的原值，任一字段已被别处改动就整体拒绝。"""
@@ -183,3 +174,13 @@ async def update_overview(name: str, req: UpdateOverviewRequest, _t: Translator)
         return await run_sync_transaction(_sync)
     except FileNotFoundError as exc:
         raise NotFoundError("project_not_found", name=name) from exc
+
+
+@router.post("/projects/{name}/overview/generate", dependencies=[Depends(require_project_migration_ok)])
+async def generate_story(name: str):
+    return {"overview": await generate_overview(get_project_manager(), name)}
+
+
+@router.post("/projects/{name}/style-image/describe", dependencies=[Depends(require_project_migration_ok)])
+async def describe_style_image(name: str):
+    return await describe_style(get_project_manager(), name)

@@ -5,10 +5,11 @@ import { API } from "@/api";
 import { episodesApi } from "@/api/episodes";
 import { ScriptEditCommandError } from "@/api/errors";
 import type { EpisodeScriptSnapshot, ScriptRevision } from "@/api/types";
+import { useAssistantStore } from "@/stores/assistant-store";
 import { useProjectsStore } from "@/stores/projects-store";
-import { seedTasks } from "@/test/task-state";
-import { makeNarrationSegment, makeTask } from "@/test/factories";
-import { StudioContext, type StudioContextValue } from "../studio-context";
+import { makeNarrationSegment } from "@/test/factories";
+import type { AssistantSessionApi } from "@/hooks/useAssistantSession";
+import { StudioAgentContext, StudioContext, type StudioContextValue } from "../studio-context";
 import { type EpisodeScriptRead, shotFacts } from "../shots/episode-shots";
 import { ScriptContext, useScriptManuscript } from "./useScriptManuscript";
 import { ScriptEditor } from "./ScriptEditor";
@@ -17,7 +18,7 @@ import { extensionTier } from "./DialogueOverflowBanner";
 import { linkParagraphs, references } from "./manuscript";
 
 const file = "episode_1.json";
-const context = { location: { project: "demo", stage: "script", episode: 1 }, openFocus: vi.fn() } as unknown as StudioContextValue;
+const context = { openSession: vi.fn(), location: { project: "demo", stage: "script", episode: 1 }, openFocus: vi.fn() } as unknown as StudioContextValue;
 const receipt = { success: true, revision: 4, before_revision: 3, affected_ids: ["E1S01"], script: file, episode: 1, problems: [] };
 function snapshot(revision: number, novel_text: string): EpisodeScriptSnapshot {
   return { revision, script: { episode: 1, title: "开篇", content_mode: "narration", novel: { title: "雨", chapter: "一" },
@@ -32,9 +33,9 @@ function Stage({ read }: { read: EpisodeScriptRead }) {
 function open(empty = false) {
   const shots = empty ? [] : ["E1S01", "E1S02"].map(segment_id =>
     shotFacts({ ...makeNarrationSegment({ segment_id }) }, "segments"));
-  render(<StudioContext.Provider value={context}>
+  render(<StudioContext.Provider value={context}><StudioAgentContext.Provider value={agent}>
     <Stage read={{ kind: "segments", status: "ready", file, revision: 3, shots }} />
-  </StudioContext.Provider>);
+  </StudioAgentContext.Provider></StudioContext.Provider>);
 }
 
 beforeEach(() => {
@@ -46,8 +47,8 @@ beforeEach(() => {
   vi.spyOn(useProjectsStore.getState(), "refreshProject").mockResolvedValue("success");
   vi.spyOn(API, "getSystemConfig").mockResolvedValue({
     settings: {
-      default_video_backend: "", default_image_backend: "", default_text_backend: "",
-      text_backend_simple: "", text_backend_complex: "", video_generate_audio: false,
+      default_video_backend: "", default_image_backend: "",
+      video_generate_audio: false,
       video_poll_timeout_seconds: 3600,
     },
     options: { image_backends: [], video_backends: [], text_backends: [] },
@@ -55,9 +56,12 @@ beforeEach(() => {
   vi.spyOn(episodesApi, "estimateScriptTiming").mockResolvedValue({});
 });
 
+const agent = { sendMessage: vi.fn().mockResolvedValue(true), createNewSession: vi.fn() } as unknown as AssistantSessionApi;
+
 afterEach(() => {
+  vi.clearAllMocks();
+  useAssistantStore.setState(useAssistantStore.getInitialState(), true);
   vi.restoreAllMocks();
-  seedTasks([]);
   useProjectsStore.setState({ currentProjectName: null, currentProjectData: null });
 });
 
@@ -147,9 +151,22 @@ it("links repeated passages by code point span and never retargets a deleted spa
   expect(rows.map(p => p.shots)).toEqual([[], ["A"], ["D"], ["B", "D"]]);
 });
 
+it("undoes the first batch written to an empty manuscript", async () => {
+  const history: ScriptRevision[] = [{ number: 1, writing_base: 0, author: { kind: "creator" }, summary: "append",
+    changed_ids: ["E1S01"], anchors: [], moved_ids: [], created_at: "2026-01-01T00:00:00Z" }];
+  vi.spyOn(episodesApi, "getScriptHistory").mockResolvedValue({ ...snapshot(1, "开场"), history });
+  const submit = vi.spyOn(episodesApi, "editScriptBatch").mockResolvedValue(receipt);
+  open();
+  fireEvent.click(screen.getByRole("button", { name: /修订历史/ }));
+  await userEvent.click(await screen.findByRole("button", { name: "撤销第 1 版的改动" }));
+  expect(submit).toHaveBeenCalledWith("demo", expect.objectContaining({
+    expected_revision: 1, operations: [{ op: "undo", revision: 1 }],
+  }));
+});
+
 it("shows both revisions and requires review against the latest before restoring an older script", async () => {
   const history: ScriptRevision[] = [2, 3].map(number => ({ number, author: { kind: "creator" }, summary: "update",
-    changed_ids: ["E1S01"], anchors: [], moved_ids: [], created_at: "2026-01-01T00:00:00Z", generation_id: null }));
+    changed_ids: ["E1S01"], anchors: [], moved_ids: [], created_at: "2026-01-01T00:00:00Z" }));
   vi.spyOn(episodesApi, "getScriptHistory").mockImplementation(async (_, __, revision) =>
     ({ ...snapshot(revision ?? 3, revision === 2 ? "旧版内容" : "新版内容"), history }));
   const submit = vi.spyOn(episodesApi, "editScriptBatch").mockResolvedValue(receipt);
@@ -169,29 +186,57 @@ it("shows both revisions and requires review against the latest before restoring
   await act(async () => fireEvent.click(drawer.getByRole("button", { name: /#3/ })));
   await act(async () => fireEvent.click(drawer.getByRole("button", { name: /#2/ })));
   expect(episodesApi.getScriptHistory).toHaveBeenCalledTimes(2);
+  expect(drawer.queryByRole("button", { name: /撤销第 2 版/ })).not.toBeInTheDocument();
   await act(async () => fireEvent.click(drawer.getByRole("button", { name: "恢复第 2 版" })));
   expect(submit).not.toHaveBeenCalled();
   await act(async () => fireEvent.click(drawer.getByRole("button", { name: "用第 2 版替换整稿" })));
   expect(submit).toHaveBeenCalledWith("demo", expect.objectContaining({ expected_revision: 3, operations: [{ op: "restore", revision: 2 }] }));
 });
 
-it("stops the running writer, then offers to resume while keeping completed shots", async () => {
-  const task = makeTask({ task_type: "text_script_writing", media_type: "text", resource_id: "episode-1",
-    project_name: "demo", status: "running" });
-  seedTasks([task]);
-  const stop = vi.spyOn(episodesApi, "stopScriptWriting").mockResolvedValue(undefined);
+it("opens the Agent session and sends the episode request without submitting a generation task", async () => {
+  open(true);
+  fireEvent.click(await screen.findByRole("button", { name: "生成脚本" }));
+  expect(context.openSession).toHaveBeenCalledWith("new");
+  expect(agent.sendMessage).toHaveBeenCalledWith(expect.stringContaining("第 1 集原文"), undefined, undefined, 1);
+});
+
+it("uses the active project conversation for continuation and asks before replacing shots", async () => {
+  useAssistantStore.setState({ currentSessionId: "current", sessions: [{ id: "current", episode_id: 1, status: "idle", project_name: "demo", title: "", created_at: "", updated_at: "" }] });
+  const user = userEvent.setup();
   open();
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "停止写稿" })));
-  expect(stop).toHaveBeenCalledWith("demo", task.task_id);
-  act(() => seedTasks([{ ...task, status: "cancelled", updated_at: "2026-04-21T00:00:00Z" }]));
-  expect(screen.getByRole("button", { name: /继续写稿/ })).toBeEnabled();
-  expect(screen.getByRole("article", { name: "E1S02" })).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "更多操作" }));
+  await user.click(await screen.findByRole("menuitem", { name: "继续写稿" }));
+  expect(agent.sendMessage).toHaveBeenCalledWith(expect.stringContaining("保留已写好的镜头"), undefined, undefined, 1);
+  await user.click(screen.getByRole("button", { name: "更多操作" }));
+  await user.click(await screen.findByRole("menuitem", { name: /重做整集脚本/ }));
+  expect(agent.sendMessage).toHaveBeenLastCalledWith(expect.stringContaining("等我确认后再替换"), undefined, undefined, 1);
+  expect(context.openSession).toHaveBeenCalledWith("current");
+  expect(agent.createNewSession).not.toHaveBeenCalled();
+});
+
+it.each([null, 1])("continues the visible idea draft in its session (episode %s)", async episode_id => {
+  useProjectsStore.setState({ currentProjectData: {
+    title: "信箱", from_idea: true, content_mode: "drama", style: "", characters: {},
+    episodes: [{ episode: 1, title: "开篇", script_file: "", script_status: "none" }],
+  } });
+  useAssistantStore.setState({ currentSessionId: "idea", sessions: [{ id: "idea", episode_id, status: "idle", project_name: "demo", title: "", created_at: "", updated_at: "" }], turns: [
+    { type: "assistant", content: [{ type: "text", text: "她收到一封信。" }] },
+  ] });
+  useAssistantStore.setState({ sessionStatus: "running" });
+  open(true);
+  const start = screen.getByRole("button", { name: "生成脚本" });
+  expect(start).toBeDisabled();
+  act(() => useAssistantStore.setState({ sessionStatus: "idle" }));
+  await act(async () => fireEvent.click(start));
+  expect(agent.createNewSession).not.toHaveBeenCalled();
+  expect(context.openSession).toHaveBeenCalledWith("idea");
+  expect(agent.sendMessage).toHaveBeenCalledWith(expect.stringContaining("整理第 1 集原文"), undefined, undefined, 1);
 });
 
 it("pages old revisions separately from large shot changes", async () => {
   const history: ScriptRevision[] = Array.from({ length: 32 }, (_, i) => ({
     number: i + 1, author: { kind: "creator" }, summary: "batch", changed_ids: [], anchors: [],
-    moved_ids: [], created_at: "2026-01-01T00:00:00Z", generation_id: null,
+    moved_ids: [], created_at: "2026-01-01T00:00:00Z",
   }));
   vi.spyOn(episodesApi, "getScriptHistory").mockImplementation(async (_, __, revision) => {
     const result = snapshot(revision ?? 32, "雨");
@@ -233,4 +278,30 @@ it("hides stale overflow on speech edits and restores cached timing after a fail
   await waitFor(() => expect(estimate).toHaveBeenCalledTimes(2));
   fireEvent.change(speech, { target: { value: "旁白正文" } });
   expect(card.getByRole("button", overflow)).toBeVisible();
+});
+
+it("starts a new session while another episode is sending", async () => {
+  useAssistantStore.setState({ currentSessionId: "other", sending: true, sessionStatus: "running",
+    sessions: [{ id: "other", project_name: "demo", episode_id: 2, status: "running", title: "", created_at: "", updated_at: "" }] });
+  open(true);
+  fireEvent.click(await screen.findByRole("button", { name: "生成脚本" }));
+  expect(agent.createNewSession).toHaveBeenCalledOnce();
+  expect(context.openSession).toHaveBeenCalledWith("new");
+  expect(agent.sendMessage).toHaveBeenCalledWith(expect.any(String), undefined, undefined, 1);
+});
+
+it("switches to the latest idle conversation for the episode when approval is pending", async () => {
+  const base = { project_name: "demo", episode_id: 1, status: "idle" as const, title: "", created_at: "", updated_at: "2026-01-01" };
+  useAssistantStore.setState({ currentSessionId: "waiting", sessions: [
+    { ...base, id: "waiting", attention: "approval" },
+    { ...base, id: "old" },
+    { ...base, id: "latest", updated_at: "2026-01-02" },
+    { ...base, id: "archived", updated_at: "2026-01-03", archived_readonly: true },
+  ] });
+  agent.switchSession = vi.fn(async id => { useAssistantStore.setState({ currentSessionId: id }); });
+  open(true);
+  await userEvent.click(await screen.findByRole("button", { name: "生成脚本" }));
+  expect(agent.switchSession).toHaveBeenCalledWith("latest");
+  expect(context.openSession).toHaveBeenCalledWith("latest");
+  expect(agent.sendMessage).toHaveBeenCalledWith(expect.any(String), undefined, undefined, 1);
 });

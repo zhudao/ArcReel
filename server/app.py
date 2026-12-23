@@ -92,7 +92,7 @@ from server.http.shutdown import ShutdownController
 from server.mcp.remote_mcp import mount_remote_mcp, remote_mcp_host
 from server.mcp.session_mcp import SessionMCPLoopbackServer, session_mcp_host, session_mcp_registry
 from server.routers import materials
-from server.routers.agent import agent_cli, agent_config, agent_memory, assistant, mcp_registry
+from server.routers.agent import agent_cli, agent_config, agent_memory, assistant, mcp_registry, skills
 from server.routers.assets import (
     asset_library,
     asset_sheets,
@@ -106,7 +106,6 @@ from server.routers.assets import (
 )
 from server.routers.episodes import (
     episode_management,
-    episode_planning,
     shot_status,
 )
 from server.routers.generation import (
@@ -346,7 +345,6 @@ async def _running_app(app: FastAPI, shutdown: ShutdownController) -> AsyncGener
     project_event_service = ProjectEventService(PROJECT_ROOT, data_root=layout.root)
     app.state.project_event_service = project_event_service
     shutdown.on_shutdown(project_event_service.stop_streams)
-    worker.text_progress.publish = project_event_service.publish_task_progress
     await project_event_service.start()
     logger.info("ProjectEventService 已启动")
     assistant.assistant_service.session_manager.set_activity_listener(
@@ -367,6 +365,9 @@ async def _running_app(app: FastAPI, shutdown: ShutdownController) -> AsyncGener
             await assistant.assistant_service.startup()
             yield
     finally:
+        from server.services.auxiliary_text import shutdown_auxiliary_tasks
+
+        await shutdown_auxiliary_tasks()
         await material_maintenance.stop()
         await stop_asset_ingest(asset_ingest)
         await stop_trash_expiry(trash_expiry)
@@ -538,12 +539,6 @@ app.include_router(
     tags=["资产图"],
 )
 app.include_router(
-    episode_planning.router,
-    prefix="/api/v1",
-    dependencies=[Depends(get_current_user), Depends(require_project_migration_ok)],
-    tags=["分集规划"],
-)
-app.include_router(
     shot_uploads.router,
     prefix="/api/v1",
     dependencies=[Depends(get_current_user), Depends(require_project_migration_ok)],
@@ -626,6 +621,13 @@ app.include_router(
 app.include_router(materials.router, prefix="/api/v1", dependencies=[Depends(get_current_user)], tags=["素材"])
 app.include_router(materials.router, prefix="/api", dependencies=[Depends(get_current_user)], include_in_schema=False)
 app.include_router(assets.router, prefix="/api/v1", dependencies=[Depends(get_current_user)], tags=["全局资产库"])
+app.include_router(skills.router, prefix="/api/v1", dependencies=[Depends(get_current_user)], tags=["Agent 技能"])
+app.include_router(
+    skills.project_router,
+    prefix="/api/v1",
+    dependencies=[Depends(get_current_user), Depends(require_project_migration_ok)],
+    tags=["Agent 技能"],
+)
 app.include_router(
     agent_memory.user_router, prefix="/api/v1", dependencies=[Depends(get_current_user)], tags=["Agent 记忆"]
 )

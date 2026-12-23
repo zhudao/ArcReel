@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from arcreel_catalog_core import REASONING_EFFORTS, ReasoningEffort
 from lib.agent.permissions import DEFAULT_PERMISSION_MODE, PermissionMode
 from lib.agent.protocols import AgentCredentialType, AgentSourceKind, WireProtocol
+from lib.db.base import DEFAULT_USER_ID
 from server.agent_runtime.driver import EngineCapabilities
 
 SessionStatus = Literal["idle", "running", "completed", "error", "interrupted", "closed"]
@@ -95,8 +96,11 @@ class ActiveSession(SessionState):
 class SessionMeta(SessionState):
     """Session metadata persisted by ArcReel."""
 
+    episode_id: int | None = None
+
     id: str
     project_name: str
+    user_id: str = Field(default=DEFAULT_USER_ID, exclude=True)
     title: str = ""
     status: SessionStatus = "idle"
     superseded_by: str | None = None

@@ -735,9 +735,9 @@ async def stream_events(project_name: str, session_id: str, _t: Translator):
 
 
 @router.get("/skills")
-async def list_skills(project_name: str, _t: Translator):
+async def list_skills(project_name: str, _t: Translator, agent_id: int | None = None, fresh: bool = False):
     try:
-        skills = get_assistant_service().list_available_skills(project_name=project_name)
+        skills = await get_assistant_service().list_available_skills(project_name, agent_id=agent_id, fresh=fresh)
         return {"skills": skills}
     except FileNotFoundError as exc:
         raise NotFoundError("project_not_found", name=project_name) from exc

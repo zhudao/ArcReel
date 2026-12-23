@@ -1,36 +1,33 @@
-"""分享到官方市场：本地预检、经官方服务创建提交，以及本地保存的提交状态。
-
-提交的是端点已保存的定义与可选图标；本地预检不通过即 422，不出站。每个端点只记最近一次提交的令牌，
-状态列表在进入页面时向官方服务各查一次，取不回时保留上次状态并标记 ``stale``。官方服务关闭时，
-创建提交与状态列表均 409 ``official_service_disabled``，本地预检不受影响。
-
-本地记录只在官方服务返回之后以单条语句写入：创建提交按端点 upsert，状态刷新只在令牌未变时生效，
-因此同一端点的并发提交与刷新不会互相覆盖，出站期间也不持有写锁。
-"""
+"""端点与技能的本地预检、官方代交和技能投稿包导出。保存投稿状态。"""
 
 import asyncio
 import base64
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from arcreel_market_core.market import SKILL_ENTRY_TYPE, InvalidIndexError
+from arcreel_market_core.market.skill import build_skill_entry
+from lib.agent.skill_files import Skill
+from lib.agent.skill_manager import SkillManager
 from lib.custom_provider import make_endpoint_key
 from lib.db import get_async_session
 from lib.db.base import utc_now
 from lib.db.models.custom_endpoint import CustomEndpoint
 from lib.db.models.market_submission import MarketSubmission
-from lib.infra.api_errors import BadGatewayError, NotFoundError, UnprocessableError
+from lib.infra.api_errors import BadGatewayError, BadRequestError, ConflictError, NotFoundError, UnprocessableError
 from lib.market.official_service import (
     OfficialServiceError,
     OfficialServiceGateway,
     SubmissionStatus,
     get_official_service_gateway,
 )
+from lib.market.skills import submission_zip
 from lib.market.submissions import (
     SUBMISSION_TYPE,
     SubmissionDiagnostic,
@@ -39,6 +36,7 @@ from lib.market.submissions import (
     submission_files,
 )
 from server.http.i18n import Translator
+from server.routers.providers._market_installations import run_skill_action
 
 router = APIRouter(prefix="/market/submissions", tags=["Market"])
 
@@ -76,9 +74,13 @@ _STATUSES: dict[str, SubmissionState] = {"open": "open", "merged": "merged", "cl
 
 
 class MarketSubmissionResponse(BaseModel):
-    endpoint_id: int
-    endpoint_key: str
-    endpoint_display_name: str
+    entry_type: Literal["endpoint", "skill"]
+    title: str
+    scope: str | None
+    project_name: str | None
+    endpoint_id: int | None
+    endpoint_key: str | None
+    endpoint_display_name: str | None
     type: str
     slug: str
     status: SubmissionState
@@ -107,11 +109,17 @@ async def _files_of(session: AsyncSession, body: CheckSubmissionRequest) -> tupl
     return endpoint, submission_files(endpoint.definition, icon)
 
 
-def _response(row: MarketSubmission, endpoint: CustomEndpoint, *, stale: bool = False) -> MarketSubmissionResponse:
+def _response(
+    row: MarketSubmission, endpoint: CustomEndpoint | None, *, stale: bool = False
+) -> MarketSubmissionResponse:
     return MarketSubmissionResponse(
-        endpoint_id=endpoint.id,
-        endpoint_key=make_endpoint_key(endpoint.id),
-        endpoint_display_name=endpoint.display_name,
+        entry_type="skill" if row.entry_type == "skill" else "endpoint",
+        title=row.title,
+        scope=row.scope,
+        project_name=row.project_name,
+        endpoint_id=row.custom_endpoint_id,
+        endpoint_key=make_endpoint_key(endpoint.id) if endpoint else None,
+        endpoint_display_name=endpoint.display_name if endpoint else None,
         type=row.type,
         slug=row.slug,
         status=_STATUSES[row.status],
@@ -130,17 +138,35 @@ def _fields(status: SubmissionStatus) -> dict[str, str]:
     }
 
 
-async def _record_submission(session: AsyncSession, endpoint_id: int, status: SubmissionStatus) -> None:
-    """以本次提交覆盖该端点的记录；同一端点并发提交时后写者生效。"""
-    values = {**_fields(status), "submitted_at": utc_now()}
-    insert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
-    stmt = insert(MarketSubmission).values(custom_endpoint_id=endpoint_id, **values)
+async def _record_submission(
+    session: AsyncSession, endpoint: CustomEndpoint, status: SubmissionStatus
+) -> MarketSubmissionResponse:
+    """以本次提交覆盖该端点的记录；同一开放 PR 令牌改由新端点或已删端点后续提交时原子接管。"""
+    if session.get_bind().dialect.name == "postgresql":
+        await session.execute(select(func.pg_advisory_xact_lock(func.hashtext("market_submission"))))
     await session.execute(
-        stmt.on_conflict_do_update(
-            index_elements=[MarketSubmission.custom_endpoint_id],
-            set_={name: stmt.excluded[name] for name in values},
+        delete(MarketSubmission).where(
+            MarketSubmission.custom_endpoint_id == endpoint.id,
+            MarketSubmission.token != status.token,
         )
     )
+    values = {
+        **_fields(status),
+        "custom_endpoint_id": endpoint.id,
+        "title": endpoint.display_name,
+        "submitted_at": utc_now(),
+    }
+    insert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
+    stmt = insert(MarketSubmission).values(entry_type="endpoint", **values)
+    row = (
+        await session.scalars(
+            stmt.on_conflict_do_update(
+                index_elements=[MarketSubmission.entry_type, MarketSubmission.token],
+                set_={name: stmt.excluded[name] for name in values},
+            ).returning(MarketSubmission)
+        )
+    ).one()
+    return _response(row, endpoint)
 
 
 @router.post("/check", response_model=CheckSubmissionResponse)
@@ -166,11 +192,23 @@ async def create_submission(
         raise UnprocessableError("market_submission_invalid").with_diagnostic(
             {"diagnostics": _diagnostics_payload(diagnostics, _t)}
         )
+    status = await _submit(official, _t, SUBMISSION_TYPE, body.slug, files, body.github_username)
+    response = await _record_submission(session, endpoint, status)
+    await session.commit()
+    return response
+
+
+async def _submit(
+    official: OfficialServiceGateway,
+    _t: Translator,
+    entry_type: str,
+    slug: str,
+    files: dict[str, bytes],
+    username: str | None,
+) -> SubmissionStatus:
     client = await official.require()
     try:
-        status = await client.create_submission(
-            type=SUBMISSION_TYPE, slug=body.slug, files=files, github_username=body.github_username or None
-        )
+        return await client.create_submission(type=entry_type, slug=slug, files=files, github_username=username or None)
     except OfficialServiceError as exc:
         if exc.code == "submission_invalid":
             exc.with_diagnostic(
@@ -180,12 +218,6 @@ async def create_submission(
                 }
             )
         raise
-    await _record_submission(session, endpoint.id, status)
-    await session.commit()
-    row = await session.get(MarketSubmission, endpoint.id, populate_existing=True)
-    if row is None:
-        raise NotFoundError("custom_endpoint_not_found")
-    return _response(row, endpoint)
 
 
 @router.get("", response_model=MarketSubmissionListResponse)
@@ -194,10 +226,10 @@ async def list_submissions(
 ) -> MarketSubmissionListResponse:
     """本地记录的提交，按提交时间倒序；未采纳的逐个向官方服务刷新一次，官方服务不可达时不再继续出站。"""
     client = await official.require()
-    newest_first = (MarketSubmission.submitted_at.desc(), MarketSubmission.custom_endpoint_id.desc())
+    newest_first = (MarketSubmission.submitted_at.desc(), MarketSubmission.id.desc())
     pending = (
         await session.execute(
-            select(MarketSubmission.custom_endpoint_id, MarketSubmission.token)
+            select(MarketSubmission.id, MarketSubmission.token)
             .where(MarketSubmission.status != "merged")
             .order_by(*newest_first)
         )
@@ -205,32 +237,125 @@ async def list_submissions(
     refreshed: list[tuple[int, str, SubmissionStatus]] = []
     stale: set[int] = set()
     reachable = True
-    for endpoint_id, token in pending:
+    for submission_id, token in pending:
         if not reachable:
-            stale.add(endpoint_id)
+            stale.add(submission_id)
             continue
         try:
-            refreshed.append((endpoint_id, token, await client.submission_status(token)))
+            refreshed.append((submission_id, token, await client.submission_status(token)))
         except OfficialServiceError:
-            stale.add(endpoint_id)
+            stale.add(submission_id)
         except BadGatewayError:
             reachable = False
-            stale.add(endpoint_id)
-    for endpoint_id, token, status in refreshed:
+            stale.add(submission_id)
+    for submission_id, token, status in refreshed:
         await session.execute(
             update(MarketSubmission)
-            .where(MarketSubmission.custom_endpoint_id == endpoint_id, MarketSubmission.token == token)
+            .where(MarketSubmission.id == submission_id, MarketSubmission.token == token)
             .values(**_fields(status))
         )
     await session.commit()
     rows = (
         await session.execute(
             select(MarketSubmission, CustomEndpoint)
-            .join(CustomEndpoint)
+            .outerjoin(CustomEndpoint)
             .order_by(*newest_first)
             .execution_options(populate_existing=True)
         )
     ).all()
     return MarketSubmissionListResponse(
-        submissions=[_response(row, endpoint, stale=row.custom_endpoint_id in stale) for row, endpoint in rows]
+        submissions=[_response(row, endpoint, stale=row.id in stale) for row, endpoint in rows]
     )
+
+
+class SkillDraft(BaseModel):
+    title: str = Field(default="", max_length=128)
+    description: str = Field(default="", max_length=2048)
+    author: str = Field(default="", max_length=128)
+    github_username: str | None = Field(default=None, max_length=39)
+    project: str | None = None
+    name: str = Field(min_length=1, max_length=64)
+
+
+class CheckedSkillDraft(SkillDraft):
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+def _skill_draft(manager: SkillManager, body: SkillDraft) -> tuple[Skill, list[SubmissionDiagnostic]]:
+    skill = manager.get("project" if manager.project else "global", body.name)
+    if skill.entry.get("sourceType", "local") != "local":
+        raise BadRequestError("skill_invalid")
+    try:
+        try:
+            meta = skill.metadata()
+        except ValueError:
+            # Let the market validator report localized diagnostics for malformed source YAML.
+            build_skill_entry(skill.name, skill.files)
+            raise
+        skill = skill.with_frontmatter(
+            name=skill.name,
+            title=body.title.strip() or meta.title or skill.name,
+            description=body.description.strip(),
+            author=body.author.strip() or meta.author or (body.github_username or "").strip(),
+        )
+        build_skill_entry(skill.name, skill.files)
+    except InvalidIndexError as exc:
+        return skill, [SubmissionDiagnostic(issue.file, issue.path, issue.message) for issue in exc.issues]
+    return skill, []
+
+
+async def _checked_draft(body: CheckedSkillDraft, _t: Translator) -> Skill:
+    skill, issues = await run_skill_action(body.project, lambda manager: _skill_draft(manager, body))
+    if issues:
+        raise UnprocessableError("market_submission_invalid").with_diagnostic(
+            {"diagnostics": _diagnostics_payload(issues, _t)}
+        )
+    if await asyncio.to_thread(lambda: skill.digest) != body.digest:
+        raise ConflictError("skill_preview_changed")
+    return skill
+
+
+@router.post("/skills/check")
+async def check_skill(body: SkillDraft, _t: Translator):
+    skill, issues = await run_skill_action(body.project, lambda manager: _skill_draft(manager, body))
+    if issues:
+        return {"diagnostics": _diagnostics_payload(issues, _t)}
+    return {"diagnostics": [], "digest": await asyncio.to_thread(lambda: skill.digest), "files": sorted(skill.files)}
+
+
+@router.post("/skills/export")
+async def export_skill_submission(body: CheckedSkillDraft, _t: Translator) -> Response:
+    skill = await _checked_draft(body, _t)
+    return Response(
+        await asyncio.to_thread(submission_zip, skill),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{skill.name}-market.zip"'},
+    )
+
+
+@router.post("/skills")
+async def submit_skill(
+    body: CheckedSkillDraft,
+    official: OfficialService,
+    _t: Translator,
+    session: AsyncSession = Depends(get_async_session),
+):
+    skill = await _checked_draft(body, _t)
+    status = await _submit(official, _t, SKILL_ENTRY_TYPE, skill.name, skill.files, body.github_username)
+    values = {
+        **_fields(status),
+        "scope": skill.scope,
+        "project_name": body.project,
+        "title": skill.metadata().title or skill.name,
+        "submitted_at": utc_now(),
+    }
+    insert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
+    stmt = insert(MarketSubmission).values(entry_type=SKILL_ENTRY_TYPE, **values)
+    await session.execute(
+        stmt.on_conflict_do_update(
+            index_elements=[MarketSubmission.entry_type, MarketSubmission.token],
+            set_={name: stmt.excluded[name] for name in values},
+        )
+    )
+    await session.commit()
+    return {"type": status.type, "slug": status.slug, "pr_url": status.pr_url, "status": status.status}

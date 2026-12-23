@@ -25,8 +25,8 @@ from lib.project.asset_derivatives import (
 )
 from lib.project.asset_types import ASSET_SPECS, resolve_asset_key
 from lib.script.grid.grid_resolution import resolve_large_grid_allowed
-from lib.script.grid.layout import max_cell_count, plan_grid_chunks, video_aspect_ratio_of
-from lib.script.storyboard_sequence import get_storyboard_items, group_scenes_by_segment_break
+from lib.script.grid.layout import max_cell_count
+from lib.script.storyboard_sequence import get_storyboard_items, group_shots_by_scene
 from lib.speech.narration_config import (
     NARRATION_DELIVERY_FIELD,
     TTS_BACKEND_FIELD,
@@ -35,7 +35,12 @@ from lib.speech.narration_config import (
 )
 from lib.video_runtime.audio import AudioRuntime, assemble_audio
 from server.services.admission.asset_prompt_preview import render_asset_prompt
-from server.services.admission.image_references import check_grid_image_limit, project_image_lane, reference_image_limit
+from server.services.admission.image_references import (
+    check_grid_image_limit,
+    plan_auto_grid_chunks,
+    project_image_lane,
+    reference_image_limit,
+)
 from server.services.admission.prompt_preview import (
     ItemPromptPreview,
     RenderedPrompt,
@@ -143,7 +148,7 @@ async def _preview_script_item_prompts(
             problem=ToolProblem(
                 "item_not_found",
                 f"剧本 {value.script} 中不存在条目 {value.target_id}；请先调用 get_episode_script 核对条目 ID",
-                action="check_episode_script",
+                action="get_episode_script",
                 params={"script": value.script, "target_id": value.target_id},
             )
         )
@@ -151,8 +156,8 @@ async def _preview_script_item_prompts(
         return ToolOutcome(
             problem=ToolProblem(
                 "file_not_found",
-                f"{exc}；请先调用 list_project_files 确认 scripts/ 下的剧本文件名",
-                action="list_project_files",
+                f"{exc}；请先调用 get_project_context 核对分集的 script_file",
+                action="get_project_context",
                 params={"script": value.script},
             )
         )
@@ -227,7 +232,7 @@ async def _preview_asset_prompt(
             )
         )
     except KeyError, NotFoundError:
-        hint = "list_character_derivatives" if value.target_type == "character_derivative" else "get_project_content"
+        hint = "get_asset_sheet_status" if value.target_type == "character_derivative" else "get_project_context"
         return ToolOutcome(
             problem=ToolProblem(
                 "asset_not_found",
@@ -411,9 +416,9 @@ async def _resolve_grid_capabilities(
                     raise ValueError(f"剧本 {script_file} 属于集 {script_episode}，与请求的集 {episode} 不一致")
                 items, field, *_ = get_storyboard_items(script)
                 inputs: list[dict[str, Any]] = []
-                for group in group_scenes_by_segment_break(items, field):
-                    for chunk, _layout in plan_grid_chunks(
-                        group, video_aspect_ratio_of(project), allow_large_grid=allowed
+                for group in group_shots_by_scene(items):
+                    for chunk, _layout in plan_auto_grid_chunks(
+                        project, script, path, group, maximum=limit[0], large_t2i=allowed, large_i2i=allowed
                     ):
                         ids = [str(item[field]) for item in chunk]
                         try:
