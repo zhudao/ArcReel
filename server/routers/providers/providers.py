@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
-from pydantic import AfterValidator, BaseModel, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from arcreel_market_core.video_backend_contract import VideoAudioMode
@@ -48,6 +48,7 @@ from lib.config.resolver import (
     derive_voice_consistency,
 )
 from lib.config.service import ConfigService, ProviderConfigValueError
+from lib.config.sponsors import SponsorPreset, sponsor_presets
 from lib.custom_provider import is_custom_provider, parse_provider_id
 from lib.db import async_session_factory, get_async_session
 from lib.db.base import dt_to_iso
@@ -58,6 +59,7 @@ from lib.i18n import _, render_message, translate_or
 from lib.infra.api_errors import BadRequestError, UnprocessableError
 from lib.infra.async_thread import run_sync_transaction
 from lib.infra.data_root_layout import DataRootLayout
+from lib.telemetry.client import telemetry
 from server.http.auth import reject_embedded_agent
 from server.http.i18n import Locale, Translator, load_display_names_or_builtin
 from server.routers._validators import split_video_backend_query
@@ -118,11 +120,23 @@ class ModelInfoResponse(BaseModel):
     default_agent_protocol: str | None = None
 
 
-class SponsorResponse(BaseModel):
+class SponsorPresetResponse(BaseModel):
+    """赞助商预设：新建自定义供应商时预填的名称、接口地址与模型发现协议，以及卡片展示的介绍与链接。
+
+    设置页按 ``base_url`` 的主机名认出对应的自定义供应商。冻结以便作为供应商列表缓存的键。
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    display_name: str
+    icon_key: str
     url: str
+    base_url: str
+    discovery_format: str
+    tagline: str
+    benefit: str
     order: int
-    tagline: str | None
-    benefit: str | None
 
 
 class ProviderSummary(BaseModel):
@@ -137,7 +151,6 @@ class ProviderSummary(BaseModel):
     vendor_id: str
     vendor_name: str
     vendor_icon: str
-    sponsor: SponsorResponse | None = None
     plan_label: str | None = None
     default_billing_mode: BillingMode = "metered"
     site_presets: list[SitePresetResponse] = []
@@ -148,6 +161,7 @@ class ProviderSummary(BaseModel):
 
 class ProvidersListResponse(BaseModel):
     providers: list[ProviderSummary]
+    sponsors: list[SponsorPresetResponse] = []
 
 
 class FieldInfo(BaseModel):
@@ -186,7 +200,6 @@ class ProviderConfigResponse(BaseModel):
     vendor_id: str
     vendor_name: str
     vendor_icon: str
-    sponsor: SponsorResponse | None = None
     plan_label: str | None = None
     default_billing_mode: BillingMode = "metered"
     default_base_url: str | None = None
@@ -363,16 +376,7 @@ def _vendor_metadata(provider_id: str, locale: Locale, *, fallback_name: str | N
             "plan_risk_hint": False,
         }
     vendor = VENDOR_REGISTRY[meta.vendor_id]
-    sponsor = meta.sponsor
     return {
-        "sponsor": SponsorResponse(
-            url=sponsor.url,
-            order=sponsor.order,
-            tagline=translate_or(sponsor.tagline_key, "", locale) if sponsor.tagline_key else None,
-            benefit=translate_or(sponsor.benefit_key, "", locale) if sponsor.benefit_key else None,
-        )
-        if sponsor
-        else None,
         "vendor_id": vendor.id,
         "vendor_name": translate_or(f"provider_vendor_{vendor.id}", vendor.display_name, locale),
         "vendor_icon": vendor.icon_key,
@@ -462,11 +466,30 @@ async def list_providers(
     state = tuple(
         (name, catalog.provider_revision(name), name in active, counts.get(name, 0)) for name in PROVIDER_REGISTRY
     )
-    return Response(_providers_json(locale, state), media_type="application/json")
+    sponsors = tuple(_sponsor_response(preset, locale) for preset in sponsor_presets())
+    return Response(_providers_json(locale, state, sponsors), media_type="application/json")
+
+
+def _sponsor_response(preset: SponsorPreset, locale: str) -> SponsorPresetResponse:
+    return SponsorPresetResponse(
+        id=preset.id,
+        display_name=preset.display_name,
+        icon_key=preset.icon_key,
+        url=preset.url,
+        base_url=preset.base_url,
+        discovery_format=preset.discovery_format,
+        tagline=translate_or(preset.tagline_key, "", locale),
+        benefit=translate_or(preset.benefit_key, "", locale),
+        order=preset.order,
+    )
 
 
 @lru_cache(maxsize=8)
-def _providers_json(locale: str, state: tuple[tuple[str, object | None, bool, int], ...]) -> bytes:
+def _providers_json(
+    locale: str,
+    state: tuple[tuple[str, object | None, bool, int], ...],
+    sponsors: tuple[SponsorPresetResponse, ...],
+) -> bytes:
     """Cache validated bytes only. No credential objects or request state are retained."""
     providers = []
     for name, _revision, ready, count in state:
@@ -519,7 +542,7 @@ def _providers_json(locale: str, state: tuple[tuple[str, object | None, bool, in
                 **_vendor_metadata(name, locale, fallback_name=meta.display_name),
             )
         )
-    return ProvidersListResponse(providers=providers).model_dump_json().encode()
+    return ProvidersListResponse(providers=providers, sponsors=list(sponsors)).model_dump_json().encode()
 
 
 @router.get("/video-capabilities")
@@ -932,6 +955,7 @@ async def check_provider_connectivity(
         cred = await repo.get_active(provider_id)
 
     if cred is None:
+        telemetry.provider_tested("connectivity", False, "invalid_config", 0, provider=provider_id)
         return ConnectivityCheckResponse(
             success=False,
             operation=builtin_probe_operation(provider_id),
@@ -951,6 +975,9 @@ async def check_provider_connectivity(
 
     result = await run_builtin_connectivity_check(provider_id, config, _t)
     if result is None:
+        telemetry.provider_tested(
+            "connectivity", False, "unsupported", 0, provider=provider_id, url=config.get("base_url")
+        )
         names = await load_display_names_or_builtin(session, locale)
         return ConnectivityCheckResponse(
             success=False,
@@ -959,4 +986,4 @@ async def check_provider_connectivity(
             error_code="unsupported",
             message=render_message("connectivity_check_unsupported", {"provider_id": provider_id}, _t, names),
         )
-    return connectivity_response_from_result(result)
+    return connectivity_response_from_result(result, url=config.get("base_url"), provider=provider_id)

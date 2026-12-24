@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Router } from "wouter";
 import { memoryLocation } from "wouter/memory-location";
 import { API } from "@/api";
+import { useHarnessStatusStore } from "@/stores/harness-status-store";
 import { useConfigStatusStore } from "@/stores/config-status-store";
 import { SystemSettingsLayout } from "@/components/studio/system-settings/SystemSettingsLayout";
 import { LeaveGuardProvider } from "@/components/shared/edit-unit/LeaveGuard";
@@ -82,10 +83,12 @@ function renderPage(path = "/app/settings", searchPath?: string, onRender?: () =
 
 describe("SystemSettingsLayout", () => {
   beforeEach(() => {
+    useHarnessStatusStore.getState().reset();
     useConfigStatusStore.setState(useConfigStatusStore.getInitialState(), true);
     sessionStorage.clear();
     vi.restoreAllMocks();
 
+    vi.spyOn(API, "checkAgentCliUpdates").mockResolvedValue({ engines: [] });
     vi.spyOn(API, "getSystemConfig").mockResolvedValue(makeConfigResponse());
     vi.spyOn(API, "getProviders").mockResolvedValue(makeProviders());
     vi.spyOn(API, "listCustomProviders").mockResolvedValue({ providers: [] });
@@ -104,11 +107,28 @@ describe("SystemSettingsLayout", () => {
     vi.spyOn(API, "listCredentials").mockResolvedValue({ credentials: [] });
   });
 
+  it.each([true, false])("仅使用中的 Harness 在两级导航显示更新提示 (in_use=%s)", async (in_use) => {
+    const status = { engines: [{
+      engine_kind: "pi", display_name: "Pi", installed: true, version: "1.0", latest_version: "2.0",
+      in_use, update_status: "update_available" as const, checked_at: new Date().toISOString(),
+      resolved_path: null, real_path: null, resolved_source: "managed" as const, explicit_path: null, manual_install_hint: "",
+    }] };
+    vi.mocked(API.checkAgentCliUpdates).mockResolvedValue(status);
+    vi.spyOn(API, "listAgentCliStatuses").mockResolvedValue(status);
+    renderPage("/app/settings", "section=agent-harness");
+    expect(await screen.findByText("有新版本")).toBeVisible();
+    expect(API.checkAgentCliUpdates).toHaveBeenCalledExactlyOnceWith({ force: false, signal: undefined });
+    for (const name of [/^Agent/, /^Harness/]) {
+      const link = within(screen.getByRole("link", { name }));
+      const dot = link.queryByRole("img", { name: "可更新 1 项" });
+      expect(dot?.classList.contains("bg-primary") ?? false).toBe(in_use);
+    }
+  });
+
   it("技能市场深链选中独立的 AI 导航项", async () => {
-    vi.spyOn(API, "listMarketSources").mockResolvedValue({ sources: [] });
-    vi.spyOn(API, "refreshMarketSources").mockResolvedValue({ sources: [] });
+    vi.spyOn(API, "listMarketSources").mockResolvedValue({ sources: [], official_service_available: false });
+    vi.spyOn(API, "refreshMarketSources").mockResolvedValue({ sources: [], official_service_available: false });
     vi.spyOn(API, "listMarketEntries").mockResolvedValue({ entries: [], app_version: null });
-    vi.spyOn(API, "getOfficialService").mockResolvedValue({ enabled: false, available: false, instance_id: null, notice_seen: true });
     renderPage("/app/settings", "section=market");
     expect(screen.getByRole("link", { name: "技能市场" })).toHaveAttribute("aria-current", "page");
     expect(await screen.findByRole("button", { name: "创作技能" })).toBeVisible();
@@ -135,13 +155,14 @@ describe("SystemSettingsLayout", () => {
 
   it("按能力筛选厂商，进入详情后返回原筛选，并显示独立赞助入口", async () => {
     const user = userEvent.setup();
-    const sponsor = { url: "https://example.org/key", order: 1, tagline: "ModelGo API", benefit: null };
-    vi.mocked(API.getProviders).mockResolvedValue({ providers: [
-      ...makeProviders({ sponsor, media_types: ["image", "video"] }).providers,
-      ...makeProviders({ id: "modelgo", display_name: "ModelGo", description: "多模型平台。首充最高赠25$", status: "unconfigured", sponsor, media_types: ["audio"] }).providers,
-    ] });
+    const sponsor = {
+      id: "modelgo", display_name: "ModelGo", icon_key: "modelgo", url: "https://example.org/key",
+      base_url: "https://api.modelgo.ai", discovery_format: "openai" as const,
+      tagline: "ModelGo API", benefit: "多模型平台。首充最高赠25$", order: 0,
+    };
+    vi.mocked(API.getProviders).mockResolvedValue({ ...makeProviders({ media_types: ["image", "video"] }), sponsors: [sponsor] });
     renderPage("/app/settings", "section=providers&cap=audio");
-    const subtitle = await screen.findByText("多模型平台。首充最高赠25$");
+    const subtitle = await screen.findByText(sponsor.benefit);
     expect(subtitle).toHaveAttribute("title", subtitle.textContent);
     expect(subtitle).toHaveClass("truncate");
     expect(await screen.findByRole("link", { name: /官网/ })).toHaveAttribute("href", sponsor.url);
@@ -155,14 +176,42 @@ describe("SystemSettingsLayout", () => {
     expect(screen.queryByText("赞助")).not.toBeInTheDocument();
     const search = screen.getByRole("searchbox");
     await user.type(search, "modelgo");
-    expect(screen.getByRole("link", { name: /ModelGo/ })).toHaveAttribute("href", expect.stringContaining("modelgo"));
     expect(screen.queryByText("Google Gemini")).not.toBeInTheDocument();
     await user.clear(search);
     await user.click(screen.getByRole("link", { name: "视频" }));
-    expect(screen.queryByText("赞助商")).not.toBeInTheDocument();
+    // 赞助商预设没有模型清单，能力筛选不隐藏它。
+    expect(screen.getByRole("heading", { name: "赞助商" })).toBeVisible();
     await user.click(screen.getByRole("link", { name: /Google Gemini/ }));
     expect(await screen.findByRole("link", { name: "返回供应商" })).toHaveAttribute("href", "/app/settings?section=providers&cap=video");
     expect(screen.queryByRole("link", { name: "未配置支持文本生成的供应商" })).not.toBeInTheDocument();
+  });
+
+  it("赞助商卡片以预设新建自定义供应商，直接打开新建地址时等目录读完再预填", async () => {
+    const user = userEvent.setup();
+    const sponsor = {
+      id: "modelgo", display_name: "ModelGo", icon_key: "modelgo", url: "https://example.org/key",
+      base_url: "https://api.modelgo.ai", discovery_format: "openai" as const,
+      tagline: "一个 API Key 调用多款 AI 模型", benefit: "新用户首充最高赠 25 美元", order: 0,
+    };
+    vi.spyOn(API, "listEndpointCatalog").mockResolvedValue({ endpoints: [] });
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    vi.mocked(API.getProviders).mockImplementation(async () => {
+      await pending;
+      return { providers: [], sponsors: [sponsor] };
+    });
+    renderPage("/app/settings", "section=providers&custom=new&sponsor=modelgo");
+    expect(screen.queryByRole("textbox", { name: "名称" })).not.toBeInTheDocument();
+    release();
+    expect(await screen.findByRole("textbox", { name: "名称" })).toHaveValue("ModelGo");
+    expect(screen.getByRole("textbox", { name: "接口地址" })).toHaveValue("https://api.modelgo.ai");
+    const banner = within(screen.getByRole("region", { name: "赞助商" }));
+    expect(banner.getByText(sponsor.benefit)).toBeVisible();
+    expect(banner.getByRole("link", { name: /获取 API Key/ })).toHaveAttribute("href", sponsor.url);
+
+    await user.clear(screen.getByRole("textbox", { name: "接口地址" }));
+    await user.type(screen.getByRole("textbox", { name: "接口地址" }), "https://relay.example.com");
+    expect(screen.queryByRole("region", { name: "赞助商" })).not.toBeInTheDocument();
   });
 
   it.each([

@@ -56,6 +56,7 @@ def smoke_env(cwd: Path) -> dict[str, str]:
         "AUTH_ENABLED": "false",
         "CORS_ORIGINS": "arcreel-app://local",
         "ARCREEL_DATA_DIR": str(cwd / "测试数据 目录"),
+        "ARCREEL_OFFICIAL_SERVICE_URL": "",
         "ARCREEL_SKIP_CATALOG_SYNC": "1",
         "ARCREEL_SKIP_LEGACY_LOG_MIGRATION": "1",
         "NO_PROXY": "127.0.0.1,localhost,::1",
@@ -70,14 +71,14 @@ def monitor_tree(proc: subprocess.Popen[str]) -> Generator[Callable[[], bool]]:
         def alive() -> bool:
             try:
                 os.killpg(proc.pid, 0)
-            except ProcessLookupError:
+            except ProcessLookupError, PermissionError:
                 return False
             return True
 
         try:
             yield alive
         finally:
-            with suppress(ProcessLookupError):
+            with suppress(ProcessLookupError, PermissionError):
                 os.killpg(proc.pid, signal.SIGKILL)
         return
 

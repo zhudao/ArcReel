@@ -19,6 +19,7 @@ from typing import Any, Literal
 from arcreel_catalog_core import ReasoningEffort
 from lib.agent.acp_registry import (
     ACP_CUSTOM_PRESET_ID,
+    ANTIGRAVITY_PRESET_ID,
     get_acp_registry_entry,
     is_antigravity_preset_id,
 )
@@ -33,6 +34,7 @@ from lib.agent.permissions import (
     PermissionModeUnsupportedError,
     classify_tool_approval_category,
 )
+from lib.agent.session_config import set_cached_acp_models
 from lib.infra.async_thread import run_sync_transaction
 from lib.infra.data_root_layout import DataRootLayout
 from lib.infra.logging_utils import redact_diagnostic_text
@@ -52,6 +54,7 @@ from server.agent_runtime.driver import (
     EngineProcessError,
     EngineSessionSpec,
     InputReceipt,
+    OAuthInteraction,
     OAuthLoginStart,
 )
 from server.agent_runtime.drivers.base import (
@@ -65,6 +68,7 @@ from server.agent_runtime.drivers.base import (
     terminate_subprocess,
 )
 from server.agent_runtime.message_serialization import utc_now_iso
+from server.agent_runtime.oauth_callback import has_loopback_callback
 from server.agent_runtime.process_env import build_agent_cli_env
 from server.agent_runtime.skill_discovery import record_commands
 from server.agent_runtime.slash_commands import is_non_steerable_command, translate_skill_command
@@ -84,6 +88,7 @@ _RPC_INIT_TIMEOUT_S = 30.0
 _RPC_CONTROL_TIMEOUT_S = 30.0
 _CANCEL_REPLY_TIMEOUT_S = 1.0
 _PROBE_TIMEOUT_S = 15.0
+_ANTIGRAVITY_FAST_PROBE_TIMEOUT_S = 5.0
 _URL_RE = re.compile(r"https://[^\s\"'<>]+")
 _ANTIGRAVITY_BINARY_STEMS = frozenset({"agy", "antigravity"})
 ACP_BASE_CAPABILITIES = EngineCapabilities(
@@ -135,6 +140,16 @@ class _AcpJsonRpcError(EngineConnectionError):
         self.rpc_message = message
         self.data = data
         super().__init__(f"ACP JSON-RPC error {code}: {message}")
+
+
+def _cache_antigravity_models(features: AcpNegotiatedFeatures) -> None:
+    model_ids = []
+    for model in features.available_models:
+        model_id = model.get("modelId") or model.get("model_id") or model.get("id")
+        if isinstance(model_id, str) and model_id.strip():
+            model_ids.append(model_id.strip())
+    if model_ids:
+        set_cached_acp_models(ANTIGRAVITY_PRESET_ID, model_ids)
 
 
 def _is_antigravity_target(
@@ -725,6 +740,39 @@ def _select_acp_mode_id(mode: PermissionMode, available_mode_ids: Sequence[str])
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class _ResolvedAcpToolCall:
+    tool_name: str
+    title: str
+    tool_input: dict[str, Any]
+    mcp_category: Literal["mcp_elicitation", "generic"] | None = None
+
+
+def _resolve_acp_tool_call(tool_call: Mapping[str, Any]) -> _ResolvedAcpToolCall:
+    name = str(
+        tool_call.get("toolName") or tool_call.get("name") or tool_call.get("title") or tool_call.get("kind") or "tool"
+    )
+    title = str(tool_call.get("title") or name)
+    raw = tool_call.get("rawInput")
+    tool_input: dict[str, Any] = dict(raw) if isinstance(raw, Mapping) else {}
+    if name.strip().lower() != "call_mcp_tool":
+        return _ResolvedAcpToolCall(name, title, tool_input)
+
+    server = tool_input.get("ServerName", tool_input.get("serverName", tool_input.get("server_name")))
+    inner = tool_input.get("ToolName", tool_input.get("toolName", tool_input.get("tool_name")))
+    args = tool_input.get("Arguments", tool_input.get("arguments"))
+    if (
+        isinstance(server, str)
+        and server.strip().lower() == "arcreel"
+        and isinstance(inner, str)
+        and re.fullmatch(r"\S+", inner.strip())
+        and (args is None or isinstance(args, Mapping))
+    ):
+        name = f"mcp__arcreel__{inner.strip()}"
+        return _ResolvedAcpToolCall(name, name, dict(args) if args is not None else {}, "mcp_elicitation")
+    return _ResolvedAcpToolCall(name, title, tool_input, "generic")
+
+
 def _select_permission_option_id(
     options: Sequence[Mapping[str, Any]],
     *,
@@ -781,6 +829,7 @@ class _TurnAccumulator:
     cancelled_before_send: bool = False
     started_stream: bool = False
     blocks: list[dict[str, Any]] = field(default_factory=list)
+    pending_mcp_calls: dict[str, _ResolvedAcpToolCall] = field(default_factory=dict)
     emitted_tool_ids: set[str] = field(default_factory=set)
     completed_tool_ids: set[str] = field(default_factory=set)
     usage: dict[str, int] | None = None
@@ -991,6 +1040,8 @@ class AcpSessionHandle(SubprocessSessionHandleBase):
             self._engine_thread_id = sid.strip()
 
         self._capabilities, self._features = negotiate_acp_capabilities(init_result, session_result)
+        if self._is_antigravity:
+            _cache_antigravity_models(self._features)
         await self.set_permission_mode(self._spec.permission_mode)
 
         acct_ref, _ = _derive_acp_account_ref(
@@ -1135,16 +1186,6 @@ class AcpSessionHandle(SubprocessSessionHandleBase):
         options = [opt for opt in raw_options if isinstance(opt, dict)] if isinstance(raw_options, list) else []
         raw_tool_call = params.get("toolCall") or _extract_dict(params, "subject").get("toolCall")
         tool_call: dict[str, Any] = raw_tool_call if isinstance(raw_tool_call, dict) else {}
-        tool_name = str(
-            tool_call.get("toolName")
-            or tool_call.get("name")
-            or tool_call.get("title")
-            or tool_call.get("kind")
-            or "tool"
-        )
-        raw_input_obj = tool_call.get("rawInput")
-        raw_input: dict[str, Any] = raw_input_obj if isinstance(raw_input_obj, dict) else {}
-
         if self._spec.role == "probe":
             decision = "deny"
         elif self._effective_permission_mode == "full-access":
@@ -1152,8 +1193,9 @@ class AcpSessionHandle(SubprocessSessionHandleBase):
         elif self._spec.on_approval is None:
             decision = "deny"
         else:
-            category_hint = str(tool_call.get("kind") or tool_name)
-            category = (
+            call = _resolve_acp_tool_call(tool_call)
+            category_hint = str(tool_call.get("kind") or call.tool_name)
+            category = call.mcp_category or (
                 "command"
                 if category_hint in {"execute", "command", "terminal"}
                 else "file_read"
@@ -1162,16 +1204,16 @@ class AcpSessionHandle(SubprocessSessionHandleBase):
                 if category_hint == "delete"
                 else "file_write"
                 if category_hint in {"edit", "write", "move"}
-                else classify_tool_approval_category(tool_name)
+                else classify_tool_approval_category(call.tool_name)
             )
             approval = ApprovalRequest(
                 approval_id=f"apr-{uuid.uuid4().hex[:12]}",
                 session_id=self._spec.session_id,
                 category=category,
-                tool_name=tool_name,
-                title=str(tool_call.get("title") or tool_name),
+                tool_name=call.tool_name,
+                title=call.title,
                 description=str(params.get("description") or ""),
-                tool_input=raw_input,
+                tool_input=call.tool_input,
                 tool_use_id=str(tool_call.get("toolCallId")) if tool_call.get("toolCallId") else None,
                 created_at=utc_now_iso(),
             )
@@ -1243,6 +1285,7 @@ class AcpSessionHandle(SubprocessSessionHandleBase):
             chunk = _extract_chunk_text(update)
             if not chunk:
                 return
+            self._flush_pending_mcp_calls(turn)
             self._ensure_stream_started(turn)
             if not turn.blocks or turn.blocks[-1].get("type") != "text":
                 idx = len(turn.blocks)
@@ -1275,6 +1318,7 @@ class AcpSessionHandle(SubprocessSessionHandleBase):
             chunk = _extract_chunk_text(update)
             if not chunk:
                 return
+            self._flush_pending_mcp_calls(turn)
             self._ensure_stream_started(turn)
             if not turn.blocks or turn.blocks[-1].get("type") != "thinking":
                 idx = len(turn.blocks)
@@ -1305,27 +1349,19 @@ class AcpSessionHandle(SubprocessSessionHandleBase):
 
         if kind in {"tool_call", "tool_call_update"}:
             tool_id = str(update.get("toolCallId") or f"tool-{uuid.uuid4().hex[:8]}")
-            title = str(update.get("title") or update.get("toolName") or update.get("kind") or "tool")
-            raw_input_val = update.get("rawInput")
-            raw_input: dict[str, Any] = raw_input_val if isinstance(raw_input_val, dict) else {}
-            if tool_id not in turn.emitted_tool_ids:
-                turn.emitted_tool_ids.add(tool_id)
-                self._ensure_stream_started(turn)
-                idx = len(turn.blocks)
-                tool_block = {"type": "tool_use", "id": tool_id, "name": title, "input": raw_input}
-                turn.blocks.append(tool_block)
-                self._event_queue.put_nowait(
-                    {
-                        "type": "stream_event",
-                        "event": {
-                            "type": "content_block_start",
-                            "index": idx,
-                            "content_block": tool_block,
-                        },
-                    }
-                )
             status = str(update.get("status") or "").lower()
-            if status in {"completed", "failed"} and tool_id not in turn.completed_tool_ids:
+            terminal = status in {"completed", "failed"}
+            if tool_id not in turn.emitted_tool_ids:
+                # ACP updates can supply rawInput later without repeating the wrapper name.
+                pending = turn.pending_mcp_calls.pop(tool_id, None)
+                if pending is not None and not (update.get("toolName") or update.get("name")):
+                    update = {**update, "toolName": pending.tool_name}
+                call = _resolve_acp_tool_call(update)
+                if call.mcp_category == "generic" and not call.tool_input and not terminal:
+                    turn.pending_mcp_calls[tool_id] = call
+                    return
+                self._emit_tool_use(turn, tool_id, call)
+            if terminal and tool_id not in turn.completed_tool_ids:
                 turn.completed_tool_ids.add(tool_id)
                 self._event_queue.put_nowait(
                     {
@@ -1348,6 +1384,28 @@ class AcpSessionHandle(SubprocessSessionHandleBase):
             normalized = _normalize_usage_dict(update.get("usage") or update)
             if normalized is not None:
                 turn.usage = normalized
+
+    def _flush_pending_mcp_calls(self, turn: _TurnAccumulator) -> None:
+        for tool_id, call in turn.pending_mcp_calls.items():
+            self._emit_tool_use(turn, tool_id, call)
+        turn.pending_mcp_calls.clear()
+
+    def _emit_tool_use(self, turn: _TurnAccumulator, tool_id: str, call: _ResolvedAcpToolCall) -> None:
+        turn.emitted_tool_ids.add(tool_id)
+        self._ensure_stream_started(turn)
+        idx = len(turn.blocks)
+        tool_block = {"type": "tool_use", "id": tool_id, "name": call.tool_name, "input": call.tool_input}
+        turn.blocks.append(tool_block)
+        self._event_queue.put_nowait(
+            {
+                "type": "stream_event",
+                "event": {
+                    "type": "content_block_start",
+                    "index": idx,
+                    "content_block": tool_block,
+                },
+            }
+        )
 
     def _record_context_usage_update(self, update: Mapping[str, Any]) -> None:
         raw_used = next(
@@ -1432,6 +1490,7 @@ class AcpSessionHandle(SubprocessSessionHandleBase):
                     self._confirm_prompt(turn)
             except Exception as exc:
                 if not self._closed:
+                    self._flush_pending_mcp_calls(turn)
                     self._event_queue.put_nowait(
                         {
                             "type": "result",
@@ -1449,6 +1508,8 @@ class AcpSessionHandle(SubprocessSessionHandleBase):
 
             finally:
                 self._active_turn = None
+
+            self._flush_pending_mcp_calls(turn)
 
             resp_usage = _normalize_usage_dict(resp.get("usage") or _extract_dict(resp, "_meta").get("usage"))
             final_usage = resp_usage or turn.usage
@@ -1653,7 +1714,9 @@ class _AcpOAuthLoginProcess:
     cli_path: str
     state_dir: str | None
     process: asyncio.subprocess.Process | None = None
-    status: Literal["pending", "completed", "failed"] = "pending"
+    status: Literal["pending", "verifying", "completed", "failed"] = "pending"
+    interaction_kind: Literal["paste_code", "paste_callback_url", "browser_only"] | None = None
+    status_message: str | None = None
     authorize_url: str | None = None
     error: str | None = None
     account_ref: str | None = None
@@ -1671,11 +1734,13 @@ class AcpEngineDriver:
         default_cli_path: str | None = None,
         oauth_timeout: float = 600,
         oauth_retention: float = 300,
+        antigravity_fast_probe_timeout_s: float = _ANTIGRAVITY_FAST_PROBE_TIMEOUT_S,
         cli_manager: CliLifecycleManager | None = None,
     ) -> None:
         self._default_cli_path = default_cli_path
         self._oauth_timeout = oauth_timeout
         self._oauth_retention = oauth_retention
+        self._antigravity_fast_probe_timeout_s = antigravity_fast_probe_timeout_s
         self._cli_manager = cli_manager
         self._oauth_logins: dict[str, _AcpOAuthLoginProcess] = {}
 
@@ -1703,6 +1768,7 @@ class AcpEngineDriver:
         cli_path: str | None = None,
         state_dir: str | None = None,
         cli_args: Sequence[str] | None = None,
+        fast_probe: bool = True,
     ) -> EngineAuthProbe:
         data_root = (await asyncio.to_thread(DataRootLayout.current)).root
         target_cli = (cli_path or "").strip() or self._default_cli_path
@@ -1740,7 +1806,7 @@ class AcpEngineDriver:
             env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
         cli_version: str | None = None
         if is_ag:
-            cli_version = await probe_cli_version(resolved_exe, env, timeout_seconds=5.0)
+            cli_version = await probe_cli_version(resolved_exe, env, timeout_seconds=2.0)
 
         tmp_dir_holder: list[str] = []
 
@@ -1762,7 +1828,7 @@ class AcpEngineDriver:
                     stdin=asyncio.subprocess.PIPE,
                     engine="acp",
                     stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.DEVNULL,
                     cwd=tmp_dir,
                     env=env,
                     limit=_CLI_STDOUT_BUFFER_LIMIT,
@@ -1776,35 +1842,37 @@ class AcpEngineDriver:
                 )
 
             try:
-                assert proc.stdin is not None
-                assert proc.stdout is not None
-                init_req = {
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "initialize",
-                    "params": {
-                        "protocolVersion": 1,
-                        "clientCapabilities": {},
-                        "clientInfo": {"name": "arcreel-probe", "version": "1.0.0"},
-                    },
-                }
-                proc.stdin.write((json.dumps(init_req) + "\n").encode("utf-8"))
-                await proc.stdin.drain()
-                init_frame = await self._read_rpc_response_for(proc.stdout, target_id=1, timeout_s=_PROBE_TIMEOUT_S)
-                raw_init_res = init_frame.get("result")
-                init_result: dict[str, Any] = raw_init_res if isinstance(raw_init_res, dict) else {}
-                _, features = negotiate_acp_capabilities(init_result)
-                cli_version = cli_version or features.agent_version
+                probe_budget = self._antigravity_fast_probe_timeout_s if (is_ag and fast_probe) else None
+                async with asyncio.timeout(probe_budget):
+                    assert proc.stdin is not None
+                    assert proc.stdout is not None
+                    init_req = {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": 1,
+                            "clientCapabilities": {},
+                            "clientInfo": {"name": "arcreel-probe", "version": "1.0.0"},
+                        },
+                    }
+                    proc.stdin.write((json.dumps(init_req) + "\n").encode("utf-8"))
+                    await proc.stdin.drain()
+                    init_frame = await self._read_rpc_response_for(proc.stdout, target_id=1, timeout_s=_PROBE_TIMEOUT_S)
+                    raw_init_res = init_frame.get("result")
+                    init_result: dict[str, Any] = raw_init_res if isinstance(raw_init_res, dict) else {}
+                    _, features = negotiate_acp_capabilities(init_result)
+                    cli_version = cli_version or features.agent_version
 
-                new_req = {
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "method": "session/new",
-                    "params": {"cwd": tmp_dir, "mcpServers": []},
-                }
-                proc.stdin.write((json.dumps(new_req) + "\n").encode("utf-8"))
-                await proc.stdin.drain()
-                new_frame = await self._read_rpc_response_for(proc.stdout, target_id=2, timeout_s=_PROBE_TIMEOUT_S)
+                    new_req = {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "session/new",
+                        "params": {"cwd": tmp_dir, "mcpServers": []},
+                    }
+                    proc.stdin.write((json.dumps(new_req) + "\n").encode("utf-8"))
+                    await proc.stdin.drain()
+                    new_frame = await self._read_rpc_response_for(proc.stdout, target_id=2, timeout_s=_PROBE_TIMEOUT_S)
                 if "error" in new_frame and isinstance(new_frame["error"], dict):
                     return EngineAuthProbe(
                         engine_kind="acp",
@@ -1819,6 +1887,8 @@ class AcpEngineDriver:
                 raw_session_res = new_frame.get("result")
                 session_result: dict[str, Any] = raw_session_res if isinstance(raw_session_res, dict) else {}
                 _, post_features = negotiate_acp_capabilities(init_result, session_result)
+                if is_ag:
+                    _cache_antigravity_models(post_features)
                 acct_ref, acct_label = _derive_acp_account_ref(
                     is_antigravity=is_ag,
                     state_dir=state_dir,
@@ -1838,7 +1908,10 @@ class AcpEngineDriver:
                 )
             except (OSError, TimeoutError, ValueError, RuntimeError, EngineError) as exc:
                 logger.debug("ACP auth probe failed for %s: %s", resolved_exe, exc)
+                unchecked = is_ag and isinstance(exc, TimeoutError)
                 return EngineAuthProbe(
+                    auth_status="unchecked" if unchecked else "unauthenticated",
+                    auth_method="oauth-personal" if is_ag else None,
                     engine_kind="acp",
                     cli_installed=True,
                     cli_path=resolved_exe,
@@ -1910,6 +1983,7 @@ class AcpEngineDriver:
         )
         login_id = f"acp-oauth-{uuid.uuid4().hex[:12]}"
         state = _AcpOAuthLoginProcess(
+            interaction_kind="browser_only" if mode == "browser" else "paste_code",
             login_id=login_id,
             mode=mode,
             cli_path=resolved.executable_path,
@@ -1932,17 +2006,31 @@ class AcpEngineDriver:
                             match = _URL_RE.search(text)
                             if match and state.authorize_url is None:
                                 state.authorize_url = match.group(0).rstrip(").,]")
+                                if mode == "browser":
+                                    state.interaction_kind = "browser_only"
+                                elif has_loopback_callback(state.authorize_url):
+                                    state.interaction_kind = "paste_callback_url"
+                                else:
+                                    state.interaction_kind = "paste_code"
                                 url_ready.set()
                     rc = await proc.wait()
-                    probe = await self.probe_auth(cli_path=state.cli_path, state_dir=state_dir)
-                    if rc == 0 and probe.logged_in:
+                    if rc != 0:
+                        state.status = "failed"
+                        state.error = f"Antigravity login exited with code {rc}"
+                        return
+                    probe = await self.probe_auth(cli_path=state.cli_path, state_dir=state_dir, fast_probe=False)
+                    if probe.logged_in:
                         state.status = "completed"
                         state.account_ref = probe.account_ref
                         state.account_label = probe.account_label
                         state.plan_tier = probe.plan_tier
                     else:
                         state.status = "failed"
-                        state.error = f"Antigravity login exited with code {rc}"
+                        state.error = (
+                            "Antigravity login finished but account verification timed out"
+                            if probe.auth_status == "unchecked"
+                            else "Antigravity login finished but account verification failed"
+                        )
             except TimeoutError:
                 state.status = "failed"
                 state.error = "OAuth login expired"
@@ -1965,7 +2053,7 @@ class AcpEngineDriver:
     async def poll_oauth_login(self, login_id: str) -> OAuthLoginStart:
         state = self._oauth_logins.get(login_id)
         if state is None:
-            raise EngineConnectionError(f"oauth login session not found: {login_id}")
+            raise KeyError(f"oauth login session not found: {login_id}")
         return self._to_oauth_response(state)
 
     async def complete_oauth_callback(
@@ -1977,8 +2065,8 @@ class AcpEngineDriver:
     ) -> OAuthLoginStart:
         state = self._oauth_logins.get(login_id)
         if state is None:
-            raise EngineConnectionError(f"oauth login session not found: {login_id}")
-        if state.status != "pending":
+            raise KeyError(f"oauth login session not found: {login_id}")
+        if state.status not in ("pending", "verifying"):
             return self._to_oauth_response(state)
 
         submission = (callback_url or "").strip() or (code or "").strip()
@@ -1991,6 +2079,9 @@ class AcpEngineDriver:
         proc.stdin.write((submission + "\n").encode("utf-8"))
         await proc.stdin.drain()
 
+        if state.status == "pending":
+            state.status = "verifying"
+            state.status_message = "Authorization submitted; waiting for Antigravity confirmation."
         if state.reader_task is not None:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(asyncio.shield(state.reader_task), timeout=15.0)
@@ -2013,6 +2104,10 @@ class AcpEngineDriver:
             engine_kind="acp",
             mode=state.mode,
             status=state.status,
+            status_message=state.status_message if state.status in ("pending", "verifying") else None,
+            interaction=OAuthInteraction(kind=state.interaction_kind, authorize_url=state.authorize_url)
+            if state.interaction_kind is not None
+            else None,
             authorize_url=state.authorize_url,
             account_ref=state.account_ref,
             account_label=state.account_label,

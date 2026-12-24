@@ -25,7 +25,9 @@ ArcReel 1.0.0 将所有 HTTP API 渠道收口为单一的**统一供应商**体�
 - **官方订阅 OAuth 登录**：直接复用 Claude Code、Codex 或 Antigravity 的官方订阅账号，自带状态目录隔离与账号额度窗口。
 - **自定义本地 ACP**：接入本地命令行 ACP 智能体。
 
-通过 `/api/v1/agent/agents` 创建 Agent 时，`source_kind` 可选 `provider`、`oauth` 或 `local_acp`。`model` 指定默认模型，`models` 指定候选模型 ID 列表。供应商 Agent 还需指定 `provider_id`，`models` 为空值时使用所有兼容的已启用文本模型。会话通过 `agent_id` 选择 Agent。
+通过 `POST /api/v1/agent/agents` 创建 Agent 时，`source_kind` 可选 `provider`、`oauth` 或 `local_acp`。`models` 指定候选模型 ID 列表。供应商 Agent 还需指定 `provider_id`，`models` 为空值时使用所有兼容的已启用文本模型。OAuth Agent 会将自定义模型追加到内置列表，本地 ACP 只列出自定义模型。
+
+通过 `PUT /api/v1/agent/session-defaults` 设置新会话的默认 Agent（`agent_id`）、模型（`model`）和推理强度（`reasoning_effort`）。创建或编辑 Agent 时提交 `model` 或 `reasoning_effort` 会返回 422。
 
 完整 Harness 选型、OAuth 登录与 MCP/记忆配置见[Harness、MCP 与记忆](./agent-engines.md)。
 
@@ -66,7 +68,7 @@ ArcReel 1.0.0 将所有 HTTP API 渠道收口为单一的**统一供应商**体�
 
 要调整内置供应商的倍率或并发设置，展开模型列表下方的「高级配置」。所有选项都使用默认值时，这一栏默认收起。修改后，在底部选择「保存」或「放弃修改」。
 
-使用 ModelGo 时，在内置供应商中选择 ModelGo 并添加一枚 API Key。文本、图片、视频和语音合成共用这枚密钥，ArcReel 按模型自动选择接口地址。
+赞助商 ModelGo 列在「赞助商」分组。点击卡片会新建一个[自定义供应商](#custom-providers)，名称、接口地址和模型发现协议已预填。填入 ModelGo 的 API Key，同步模型并保存。文本、图片、视频和语音合成共用这枚密钥。同步或按模型 ID 添加时，ArcReel 按模型选择调用端点，并填好 ModelGo 需要的请求地址。保存后，它以赞助商卡片显示在「已启用」中。
 
 方舟 Agent Plan 等套餐方案默认标记为「套餐 / 订阅（`subscription`）」，其调用标为「订阅内」，不计入估算费用，也不折算成金额。如果在方舟控制台为支持的模型开启超额后付费，套餐额度用尽后，方舟会对超额调用另行出账，实际费用以方舟账单为准。参见方舟的[超额后付费管理说明](https://docs.volcengine.com/docs/ark/agent-plan-personal-over-quota-postpaid-management?lang=zh)。使用限制以火山方舟[服务条款](https://docs.volcengine.com/docs/ark/subscription-package-service-terms-conditions?lang=zh)为准：限于最终用户交互式调用（未经明确支持或授权不得用于应用后端、批量处理、自动化或定时任务等非交互式调用），文本模型仅限用于认可的 AI 工具，API Key 仅限本人单席位使用，个人版含数据授权，视频生成需 Large 及以上套餐。
 
@@ -162,7 +164,7 @@ ArcReel 会按用途选择生成模型：优先采用项目设置中的选择，
 
 确认「同步模型」后，系统会添加并启用新模型，补全缺失的显示名称。已有模型的启用状态和自定义参数保持不变，供应商未返回的模型也会保留。同步后可查看变更数量和跳过的模型 ID，在模型设置中核对推断的调用端点。新建供应商时还需保存表单。
 
-内置供应商中，AI Studio、Vertex AI、OpenAI、Grok、阿里百炼、MiniMax、Agnes 与 ModelGo 等支持同步模型，需要先添加密钥。Vertex AI 会在统一总超时内合并查询 `global` 与 `us-central1` 区域；任一区域失败或超时而另一区域成功时，系统会同步成功区域的模型并提示部分失败。供应商在某个区域列出模型，不代表当前账号或运行时默认区域一定能直接调用它；同样，没有列出的官方收录模型也照常保留在列表里。
+内置供应商中，AI Studio、Vertex AI、OpenAI、Grok、阿里百炼、MiniMax 与 Agnes 等支持同步模型，需要先添加密钥。Vertex AI 会在统一总超时内合并查询 `global` 与 `us-central1` 区域；任一区域失败或超时而另一区域成功时，系统会同步成功区域的模型并提示部分失败。供应商在某个区域列出模型，不代表当前账号或运行时默认区域一定能直接调用它；同样，没有列出的官方收录模型也照常保留在列表里。
 
 ## 4. 选模型并验证样片 {#six-selection-dimensions}
 
@@ -270,7 +272,7 @@ Grok TTS 的配音语速范围是 0.7～1.5。超出范围时合成任务在提�
 **选择或适配调用端点**
 
 - **OpenRouter 图片**：为 OpenRouter 图像模型选择「OpenRouter 图片」，以便用同一个端点进行文生图与图生图。
-- **火山方舟**：Seedream 区分「Seedream (1K)」与「Seedream (2K)」。Seedance 按 1.x、2.0 或 2.5 选择对应端点。模型 ID 没写明代际时，例如方舟推理接入点 ID，请手动核对。
+- **火山方舟与 BytePlus（ModelArk）**：内置「火山方舟」默认指向中国大陆站（`https://ark.cn-beijing.volces.com/api/v3`）与国内模型 ID；使用海外 BytePlus ModelArk 账号接入 Seedream 或 Seedance 时，建议添加自定义供应商，填写 BytePlus 控制台对应区域的 API 地址（例如 `https://ark.ap-southeast.bytepluses.com/api/v3`）与 API Key，并添加 BytePlus 模型 ID 或推理接入点 ID。Seedream 区分「Seedream (1K)」与「Seedream (2K)」，Seedance 按 1.x、2.0 或 2.5 选择「火山方舟 (Seedance 1.x / 2.0 / 2.5)」对应端点；模型 ID 未写明代际（例如推理接入点 ID）时请手动核对端点，并在「模型信息」按需关联目录条目。如需在 Seedance 2.0 或 2.5 中配合 BytePlus 供应商素材库以 `asset://` 引用参考图（其他模型仍直接传入图片内容），另在「设置 → 供应商与模型 → 素材库账号」添加「BytePlus（国际站）」账号并绑定到该自定义供应商，见[素材库与对象存储](./asset-storage.md#configure-asset-storage)。
 - **Gemini 视频**：Gemini Omni 使用 Interactions API，与 Veo 调用端点分开。对兼容 Interactions API 的服务，可用「Gemini 视频 (Omni)」并分别覆盖提交与轮询路径。Vertex AI 的调用端点只用于内置供应商。
 - **可灵图片与视频**：按模型支持的 API 版本选择端点。新版 API 分别使用「Kling 图片（新版 API）」与「Kling 视频（新版 API，固定有声）」，均需要 API Key。
 - **阿里百炼 PixVerse 与 Vidu**：PixVerse V6 Max 文生/首帧图生视频使用「阿里百炼（PixVerse 视频）」，Vidu 异步图像生成使用「阿里百炼（Vidu 异步图片）」。内置阿里百炼仅配置常规 API Key 时会走通用域名，使用这两个端点须在「设置 → 供应商与模型 → 阿里百炼 → 高级配置」的「业务空间接口地址（Wan 3.0 / PixVerse / Vidu）」（`wan3_base_url`）填写北京地域业务空间地址（如 `https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com`）。两类端点的首帧与参考图只接受 HTTP/HTTPS 外部图片 URL，传图前需在「设置 → 存储与回收站 → 媒体存储」配置对象存储或实例公网访问地址（纯文生图与文生视频无需配置）。
@@ -287,7 +289,7 @@ Grok TTS 的配音语速范围是 0.7～1.5。超出范围时合成任务在提�
 
 中转站沿用官方协议、只改了请求路径时，在「模型设置 → 请求地址」修改对应请求。修改后的路径直接拼到接口地址后。路径只能使用这一行原有的占位符，如 `{{ model }}`、`{{ task_id }}`。提供查询字符串时会替换原查询参数，需要保留的参数也要写进去。
 
-试生成和真实生成使用修改后的路径。同步模型和测试连接（免费只读探活）仍使用供应商接口地址。切换调用端点会重置路径修改；视频提交后改了路径，重启后的续跑可能失败，ArcReel 不会重新提交。
+试生成和真实生成使用修改后的路径。同步模型和测试连接（免费只读探活）仍使用供应商接口地址。切换调用端点会重置路径修改；新建赞助商供应商时，在保存前切换同步得到的模型端点，会换成该端点的预设路径。视频提交后改了路径，重启后的续跑可能失败，ArcReel 不会重新提交。
 
 ### 9.1 端点测试三模式 {#custom-endpoint-tests}
 

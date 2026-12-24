@@ -45,6 +45,15 @@ Your instructions set the scope of work. The permission mode determines when the
 
 The composer shows the effective mode. If your selection is unavailable, the session uses a stricter supported mode and explains why. A Harness that cannot enforce Approval required cannot start a session. Child sessions cannot exceed the parent's permissions. External `/mcp` hosts manage their own approvals.
 
+Approval cards offer **Allow for session** only for **project edits (`edit`) and Harness file writes (`file_write`)**, authorized separately per category so matching operations stop prompting within the current session; tightening the permission mode requires re-authorization. Paid generation (`generate`, including batch generation), destructive operations, shell commands, and interactive authorization for third-party MCP tools (`mcp_elicitation`) do not offer **Allow for session** and prompt on each call whenever not auto-allowed by the active permission mode.
+
+**Docker and `root` permission limits—and how to handle them**:
+
+The official Docker image aligns mounted volume ownership on startup and switches to the non-root `arcreel` user (default UID 1000, adjusted automatically to `PUID`/`PGID` or the non-root host owner of `/app/projects`), allowing Claude Code to use all four permission modes including **Full access**. If you run ArcReel as `root` (`euid == 0`) in a custom setup or older image, Claude Code disables **Full access** while keeping **Approval required**, **Auto-accept edits**, and **Auto**—requesting **Full access** automatically downgrades to **Auto** with the reason shown in the UI. Separately, if the Claude Code CLI or account does not support native **Auto** at session start, ArcReel falls back to **Auto-accept edits**, where paid generation still prompts on each call. See [Container Permissions and Runtime Boundaries](../ops/deployment.md#container-permissions-and-sandbox) for full runtime details. To restore all four modes or reduce repeated prompts, choose one of the following:
+
+- **Use the updated official Docker image or a non-root user**: avoiding `root` enables **Full access** on Claude Code.
+- **Switch to a Harness without the `root` restriction**: Codex and Pi support all four permission modes even under `root`. The official Docker image pre-bundles standalone Pi (`/opt/pi`) and Node.js; for Anthropic Messages or OpenAI Responses unified provider models, edit the Agent under **My Agents** to switch its Harness to **Pi**, or select an OpenAI Chat Completions / Gemini model routed to Pi.
+
 Click the model name in the composer to open the picker at the active Agent. Click a model on the right to switch. Models with the same name show their IDs. The menu between the model and permissions controls reasoning effort. The default is Medium when available, otherwise the first supported level. Models that explicitly lack reasoning support have no effort menu. Local ACP sessions use the levels reported by the program when available.
 
 Type `@` or choose **+ → Mention a project item** to search episodes, loaded shots, characters, scenes, props, and products. The current view appears first. Use the arrow keys to select an item, Enter to add it, or Esc to close the list. Add multiple items and remove each with its × button. Changing views leaves your references unchanged. Only the message text contributes to the session title.
@@ -65,30 +74,21 @@ You can send more messages while the agent works. The server keeps pending messa
 
 Open **Settings → Agent → Harness** to check installation status, version, and path source for Claude Code, Codex, Pi, and Antigravity / ACP, or specify an explicit executable path for any Harness. Once a session is idle and nobody is viewing it, ArcReel keeps the process for 2 minutes if the engine supports resume and 30 minutes otherwise. With a viewer connected, the idle limit is 12 hours. Running sessions and sessions waiting for input are exempt.
 
-1. Open **My Agents** and select **Add Agent**. For **Provider models**, enter a name and choose a provider and Harness. Use all compatible models or select a subset. New sessions use the first available model if you leave the default unset.
-2. For **Subscription account (OAuth)**, select **Connect account** on the Claude Code, Codex or Antigravity card and sign in. For **Local ACP program**, choose a preset or select **Custom command** to enter a command and arguments. Both options accept multiple model IDs. You can also select models detected for the subscription. Leave the default unset to use the CLI default.
-3. Click **Set as default** on a card. Click **Edit** to adjust that Agent’s reasoning effort. **Default permission for new sessions** at the top applies to all Agents. Existing sessions and production models stay unchanged.
+1. Open **My Agents**, click **Add Agent**, then choose **Provider models** and a provider. Each Harness lists the number of compatible models and the APIs it supports. If the first model’s default Harness cannot use every model, ArcReel selects the Harness that supports the most models, preferring Pi in a tie. You can then enter a display name. After creation, use **Limit available models** in the edit dialog to narrow the selection. New sessions use the first available model unless you set a default.
+2. For **Subscription account**, select **Connect account** on the Claude Code, Codex or Antigravity card and sign in; built-in models appear automatically, and you can append extra model IDs under **Custom models** when editing. For **Local program**, choose a preset or select **Custom command** to enter a command and arguments, and add custom model IDs in the edit dialog if needed. Leave the default unset to use the CLI default.
+3. Under **New sessions**, open **Default Model** to choose an Agent, search for models, or star favorites. Hover over a model or focus it with the keyboard, then choose a reasoning effort on the right to save both settings together. This column is hidden for models that don’t support reasoning effort. You can also choose **Set as default** from an Agent’s card menu to clear the previous model and reasoning effort preferences. **Permissions** applies to new sessions for all Agents. Existing sessions and production models stay unchanged.
 
-In **My Agents**, click **Send test message** on a ready card to send a real request immediately. This may incur charges or use subscription quota. Each Agent sends the message through its own Harness. If the model used for the test does not support the Agent’s saved reasoning effort, the test adjusts the level to match model capabilities and leaves the saved setting unchanged. Subscription Agents check sign-in first, and local ACP Agents complete a handshake first. The card streams the reply and shows the elapsed time when the test finishes. Click **Stop** to end the test. Requests already sent may still incur charges.
+In **My Agents**, click **Send test message** on a ready card to send a real request immediately. This may incur charges or use subscription quota. Each Agent sends the message through its own Harness. Provider Agents use the first available model. Direct connections use the CLI default. Tests choose a reasoning effort based on model capabilities and leave new session defaults unchanged. Subscription Agents check sign-in first, and local ACP Agents complete a handshake first. The card streams the reply and shows the elapsed time when the test finishes. Click **Stop** to end the test. Requests already sent may still incur charges.
 
 The test session starts in an empty temporary directory, and ArcReel denies all approval requests. These measures do not provide an OS-level filesystem sandbox. A custom local ACP command can still access files elsewhere with the permissions of the account running it. Run only commands you trust.
 
 Agents using a subscription or a local ACP program keep their original Harness so existing sessions can resume. Add a new Agent to use another Harness. You can change the Harness for a provider-backed Agent. Existing sessions keep their original configuration.
 
-Multiple Agents can share a provider. Select **Add Agent**, choose the same provider, and set the name, models and reasoning effort for each Agent. The composer groups models and favorites by Agent. Choosing an Agent, model or reasoning effort for a new session updates Settings. Deleting the default Agent promotes the oldest remaining ready Agent. Chat history is retained.
-
-To connect an external agent, open **Settings → Agent → External Access**. Access to `/mcp` requires a token starting with `arc-`. Save the full token when you create it. The token list shows only the prefix.
-
-- **Automatic setup** — Have your token ready and send the copied prompt to your agent. It installs `ArcReel/skills`, configures `/mcp`, asks for your token and calls `list_projects` to verify the connection.
-- **Manual setup** — Check that you have an active token or create one. The page shows the current instance’s `/mcp` endpoint. Select your client and copy the command or configuration. A token you just created on this page is filled in automatically. Keep the resulting command or file private and out of version control. Selecting **Hide token**, revoking the token, leaving the page or reloading it clears the temporary value. If you see `<YOUR_ARC_TOKEN>`, replace it with the full token.
-  - **Claude Code** — Run the copied command in a terminal.
-  - **Codex** — Add the configuration to `~/.codex/config.toml`. If the configuration uses `bearer_token_env_var`, run `export ARCREEL_API_KEY=<YOUR_ARC_TOKEN>` in the same terminal before starting Codex.
-  - **Cursor** — Add the configuration to `.cursor/mcp.json`.
-  - **Generic JSON** — Use this for other MCP clients that support Streamable HTTP.
+Multiple Agents can share a provider. Select **Add Agent**, choose the same provider, and set the name and available models for each Agent. The composer groups models and favorites by Agent. Choosing an Agent, model or reasoning effort for a new session updates Settings. Deleting the default Agent promotes the oldest remaining ready Agent. Chat history is retained.
 
 The Docker image includes the standalone [Pi release](https://github.com/earendil-works/pi/releases) (`/opt/pi`) and Node.js. For a source deployment, install Pi with `npm install -g @earendil-works/pi-coding-agent`. You can discover other local ACP programs through the official ACP Registry.
 
-On Linux or macOS, open **Settings → Agent → Harness** and select **Install** or **Update** beside Claude Code, Codex or Antigravity. ArcReel runs the official installer on the server and checks the version before switching. You can cancel during installation. Keep the Docker data volume when rebuilding the container. It stores command links in `runtime/cli-bin` and installation files in `runtime/managed-cli`.
+On Linux or macOS, open **Settings → Agent → Harness** to check for updates and install Claude Code, Codex, Antigravity or Pi with one click. The **Update** action appears once a newer version is detected. ArcReel runs the official installer or verifies the official release archive on the server and checks the version before switching, and you can cancel during installation. When an in-use Harness has an update, Settings navigation, My Agents, and session failure cards show a quiet prompt. Keep the Docker data volume when rebuilding the container. It stores command links in `runtime/cli-bin` and installation files in `runtime/managed-cli`.
 
 ArcReel checks explicit paths first, then the matching environment variable, then the managed directory and the system and login shell `PATH`. Update explicit paths manually or clear the override to use the managed version. When invoking Pi with a provider API key, ArcReel probes `--version` to select the key reference format and defaults to modern explicit environment variable references if a wrapper script does not print a version number.
 
@@ -102,7 +102,7 @@ Add a subscription account in **Settings → Agent → My Agents**. ArcReel dete
 
 ### 2.2 Headless Remote and Docker Sign-In {#oauth-remote}
 
-If your browser cannot reach localhost after authorization, copy the entire URL from the address bar, paste it in ArcReel and select **Complete login**. Codex requires the full callback URL. Claude Code and Antigravity also accept a code if the authorization page provides one. If a device code appears, enter it on the authorization page.
+In remote or Docker environments, Codex prefers a one-time device code: open the authorization page and enter the code shown in the dialog to finish automatically. If the upstream account or organization disables device-code sign-in, ArcReel automatically falls back to pasting the full callback URL. Claude Code and Antigravity prompt for either an authorization code or the full callback URL depending on the authorization flow. If Antigravity's initial status check takes too long on a cold start, the dialog avoids blocking and lets you start sign-in directly.
 
 To preserve sign-in state across container rebuilds, mount the per-Harness state volumes (`claude_data`, `codex_data`, `gemini_data`, `pi_data`); if any connection configures a custom `state_dir` outside those four defaults, mount and persist that directory as well (Antigravity multi-profile isolation separates `--gemini-dir`, `--app-data-dir`, and file-backed token storage; see [Persistent Directories](../ops/deployment.md#sqlite-volumes) and [Backup and Restore](../ops/deployment.md#backup-and-restore)). On cold resume, if the signed-in subscription account differs from the one that created the session, the composer shows a non-blocking notice and continuing uses the currently signed-in account.
 
@@ -110,13 +110,30 @@ To preserve sign-in state across container rebuilds, mount the per-Harness state
 
 > **For team-shared self-hosted instances, use commercial / pay-as-you-go (metered) unified provider API keys** permitted for team use instead of sharing a single personal subscription OAuth account or a single-seat personal API subscription plan (for example, Volcengine Ark Agent Plan terms also restrict API keys to single-seat personal use). Always follow the provider's terms of service; metered unified provider keys also let you review estimated costs in Settings → Usage & cost.
 
-## 3. Unified MCP Server Registry {#mcp-registry}
+## 3. Unified MCP Registry and External Agent Access {#mcp-registry}
 
 Every embedded session automatically mounts the built-in `arcreel` loopback Streamable HTTP MCP server (listening on `127.0.0.1` only, authenticated via revocable `Authorization: Bearer` headers), sharing the exact same single-source Agent toolset and unified async batch-handle contract with external `/mcp`.
 
 Both hosts show the same risk information for shared tools. MCP annotations identify read-only and destructive operations. Tool descriptions distinguish edits from paid generation. A batch takes the highest risk of its operations. The external host decides which calls to allow.
 
 If you have saved permission rules, review them after upgrading. Use `estimate_generation` to check a quote and `submit_generation` to submit a paid batch. Use `create_timeline` to start from a script or copy an existing cut. Use `export_timeline` for a final cut or Jianying draft. Use `manage_episode` to create or reorder episodes and `delete_episode` to delete one. Use `rename_timeline`, `restore_timeline_revision` and `delete_timeline` to manage timelines. Rules for the old names `generate_videos` and `manage_timeline` do not apply to these tools.
+
+### 3.1 Connecting an External Agent to ArcReel (Remote MCP) {#external-agent-mcp}
+
+Day-to-day production works directly with the built-in ArcReel Agent in the workbench with no external client required. If you prefer driving projects from Claude Code, Codex, Cursor, or another MCP client that supports Streamable HTTP, connect it to this instance's `/mcp` endpoint via External Access.
+
+Open **Settings → Agent → External Access**. Access to `/mcp` requires a token starting with `arc-`. Save the full token when you create it. The token list shows only the prefix.
+
+- **Automatic setup** — Have your token ready and send the copied prompt to your agent. It installs `ArcReel/skills`, configures `/mcp`, asks for your token and calls `list_projects` to verify the connection.
+- **Manual setup** — Check that you have an active token or create one. The page shows the current instance’s `/mcp` endpoint. Select your client and copy the command or configuration. A token you just created on this page is filled in automatically. Keep the resulting command or file private and out of version control. Selecting **Hide token**, revoking the token, leaving the page or reloading it clears the temporary value. If you see `<YOUR_ARC_TOKEN>`, replace it with the full token.
+  - **Claude Code** — Run the copied command in a terminal.
+  - **Codex** — Add the configuration to `~/.codex/config.toml`. If the configuration uses `bearer_token_env_var`, run `export ARCREEL_API_KEY=<YOUR_ARC_TOKEN>` in the same terminal before starting Codex.
+  - **Cursor** — Add the configuration to `.cursor/mcp.json`.
+  - **Generic JSON** — Use this for other MCP clients that support Streamable HTTP.
+
+See [Environment Variables](../ops/deployment.md#environment-variables) for remote access and reverse-proxy requirements (HTTPS, SSE streaming, `CORS_ORIGINS` allowlisting, and mandatory `arc-` token authentication even when `AUTH_ENABLED=false`).
+
+### 3.2 Registering Third-Party MCP Servers for Embedded Agents {#third-party-mcp}
 
 **Settings → Agent → MCP servers** opens with **Entire instance (all projects)** selected. Changes at this scope affect all projects. To change just one project, select it in the scope menu and verify its name before adding a server or overriding an inherited switch. Session overrides apply only to the corresponding session.
 

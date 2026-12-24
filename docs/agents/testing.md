@@ -1,6 +1,6 @@
 # 运行测试
 
-开发期间运行 `uv run python scripts/gate.py --changed [BASE]` 按相对共同祖先的改动选域快检；push 前运行 `uv run python scripts/gate.py --changed --full`。各域的触发路径与执行步骤通过 `uv run python scripts/gate.py --list` 查看。仅全量后端与前端测试跨 worktree 争夺机器锁，静态检查与定向测试以单 worker 并行运行。
+开发期间运行 `uv run python scripts/gate.py --changed [BASE]` 按相对共同祖先的改动选域快检；push 前运行 `uv run python scripts/gate.py --changed --full`。各域的触发路径与执行步骤通过 `uv run python scripts/gate.py --list` 查看。全量后端测试、全量前端测试和 `e2e-live` 的 Playwright 步骤共用跨 worktree 的机器锁。`--full` 命中前后端任一域或显式点名 `e2e-live` 时运行全部实机用例。快检仅在改动 `frontend/e2e/`、`frontend/playwright.config.ts` 或未知路径时运行实机用例，若触发文件都是现有的 live spec，则只跑这些文件。
 
 ## 判断是否需要补测
 
@@ -48,7 +48,7 @@
 
 ## CI 分层与 Nightly 告警
 
-普通 PR 和 `main` 推送按改动选择测试域。前端或后端域变更（包括共享协议、Alembic 和项目迁移）必须通过 `e2e-live`。聚合检查 `ci-required` 逐项核对各域应跑作业，任何必跑作业被跳过都会失败。Nightly 每次运行全部实机用例，并将构建和实机作业结果纳入告警汇总。PR 的 `changes` 作业记录受测合并提交，摘要列出改动涉及的静态门禁文件。对于仅修改产品源码或站点文档的推送，`main` 核对已合并 PR、受测树、合并父提交以及各受影响域的实际作业和步骤结果。证据缺失、基线前移、门禁变更或应跑项被跳过时，重新运行受影响域。
+普通 PR 和 `main` 推送按改动选择测试域。前端或后端域变更（包括共享协议、Alembic 和项目迁移）必须通过 `e2e-live`。聚合检查 `ci-required` 逐项核对各域应跑作业，任何必跑作业被跳过都会失败。Nightly 每次运行全部实机用例，并将构建和实机作业结果纳入告警汇总。PR 的 `changes` 作业记录受测合并提交，摘要列出改动涉及的静态门禁文件。PR 压缩合并到 `main` 后，若未改动工作流或 CI 门禁，`main` 会核对该 PR 最近一次未取消的 `Tests` 运行。受测合并提交的两个父提交必须依次为推送前的 `main` 和 PR 头提交，且受测 Git 树必须与合并结果完全一致。只有该次运行和各受影响域的必跑作业、步骤都成功时才复用结果。证据缺失或任一条件不满足时，重新运行受影响域。
 
 每周日 02:00 UTC、推送 `v*` 标签或手动运行 `weekly-full.yml` 时，Tests 工作流通过 `full: true` 运行全部域。`release-please--*` 发布 PR 自动使用同一范围。巡检包括容器健康检查、PostgreSQL 16、17、18、19 兼容测试和发布完整性检查。
 

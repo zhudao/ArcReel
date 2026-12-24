@@ -1,6 +1,6 @@
 import type {
   BillingMode,
-  ProviderInfo,
+  ProvidersListResponse,
   CatalogEntryHit,
   CatalogSearchResponse,
   NewCatalogEntry,
@@ -36,7 +36,6 @@ import type {
   MarketEntryDetail,
   MarketEntryInstallation,
   MarketSkillInstallation,
-  OfficialServiceState,
   MarketSourceInfo,
   MarketSourceListResponse,
   EndpointDefinition,
@@ -57,6 +56,16 @@ import {
   withAuth,
   apiTransport,
 } from "./transport";
+
+export interface SubmissionLimits {
+  max_files: number;
+  max_total_bytes: number;
+}
+
+interface SubmissionCapabilities {
+  supported_types: string[];
+  limits: Partial<Record<string, SubmissionLimits>>;
+}
 
 function encodePath(value: string): string {
   return value.split("/").map(encodeURIComponent).join("/");
@@ -103,7 +112,7 @@ export const providersApi = {
 
   async getProviders(
     options: { signal?: AbortSignal } = {}
-  ): Promise<{ providers: ProviderInfo[] }> {
+  ): Promise<ProvidersListResponse> {
     return apiTransport.request("/providers", { signal: options.signal });
   },
 
@@ -464,21 +473,6 @@ export const providersApi = {
     return response.blob();
   },
 
-  async getOfficialService(options: { signal?: AbortSignal } = {}): Promise<OfficialServiceState> {
-    return apiTransport.request("/official-service", { signal: options.signal });
-  },
-
-  async updateOfficialService(patch: {
-    enabled?: boolean;
-    notice_seen?: boolean;
-  }): Promise<OfficialServiceState> {
-    return apiTransport.request("/official-service", { method: "PATCH", body: JSON.stringify(patch) });
-  },
-
-  async resetOfficialInstanceId(): Promise<OfficialServiceState> {
-    return apiTransport.request("/official-service/instance-id/reset", { method: "POST" });
-  },
-
   async listMarketEntryAggregates(
     options: { signal?: AbortSignal; type?: "all" | "endpoint" | "skill" } = {},
   ): Promise<{ items: MarketEntryAggregate[] }> {
@@ -490,6 +484,10 @@ export const providersApi = {
       method: "PUT",
       body: JSON.stringify({ stars, project }),
     });
+  },
+
+  async getSubmissionCapabilities(options: { signal?: AbortSignal } = {}): Promise<SubmissionCapabilities> {
+    return apiTransport.request("/market/submissions/capabilities", { signal: options.signal });
   },
 
   async checkMarketSubmission(

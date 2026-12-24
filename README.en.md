@@ -11,9 +11,9 @@
 </h1>
 
 <p align="center">
-  <strong>An open-source, self-hosted AI video production workspace</strong>
+  <strong>An Agent-driven, open-source AI video creation workspace</strong>
   <br>
-  Turn novels, finished screenplays, or product assets into character-consistent, controllable, cost-trackable short videos that remain editable.
+  Turn novels, screenplays, product assets, or a story idea into character-consistent, controllable, cost-trackable short videos that remain editable.
 </p>
 
 <p align="center">
@@ -104,12 +104,12 @@
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/assets/screenshots/video-units.webp" alt="Video units"></td>
-    <td width="50%"><img src="docs/assets/screenshots/props.webp" alt="Props library"></td>
+    <td width="50%"><img src="docs/assets/screenshots/script.webp" alt="Episode script and shot pacing"></td>
+    <td width="50%"><img src="docs/assets/screenshots/assets.webp" alt="Project assets and look inspector"></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/assets/screenshots/scenes.webp" alt="Scenes library"></td>
-    <td width="50%"><img src="docs/assets/screenshots/ad-mode.webp" alt="Ad / product mode"></td>
+    <td width="50%"><img src="docs/assets/screenshots/edit.webp" alt="Multi-track editing workspace"></td>
+    <td width="50%"><img src="docs/assets/screenshots/ad-mode.webp" alt="Ad creation workspace"></td>
   </tr>
 </table>
 
@@ -135,17 +135,29 @@
 
 ## What ArcReel is
 
-ArcReel supports narrated videos, dramatic adaptations, and ads or product shorts. Creators can let the Agent orchestrate production and review, edit, or regenerate the results of individual stages in the workspace.
+ArcReel supports narration, drama, and ad creation. Creators can let an Agent orchestrate scripting, assets, storyboarding, and editing, while reviewing, editing, or regenerating any stage in the workspace.
 
-- Reuse character, scene, and prop references across shots. Compare generation results and restore earlier versions.
-- Configure text, image, video, and voice generation per project. See cost estimates before generation and actual usage after provider calls.
-- Render a playable video or export an editable draft for the mainland-China edition of Jianying. CapCut compatibility has yet to be verified.
+- Reuse character, look, scene, prop, and product references across shots, compare multiple candidates, and restore earlier versions.
+- Connect embedded Agents, external `/mcp` clients, and reusable creative skills, with configurable approval tiers for embedded sessions (external `/mcp` hosts control their own approvals).
+- Configure text, image, video, and voice providers in one place, check cost estimates before generation, and track actual usage after calls.
+- Edit multi-track timelines inside the studio and export playable MP4 videos or editable drafts for the mainland-China edition of Jianying. CapCut compatibility has yet to be verified.
 
 ## From source to final video
 
-In Narration or Drama, confirm the script plan before generating visuals. An Ad / Short Video project generates the formal script directly. Storyboard-to-video uses storyboard images as starting frames. Reference-to-video generates clips from video units and reference assets. Edit the video and audio, then render a final video or export a Jianying draft. For content modes, generation modes, and review checkpoints, see [Workflows and Modes](https://docs.arc-reel.com/en/guide/workflows).
+Import a novel, screenplay, or product assets, or start from a story idea or a blank project. Write formal episode scripts (Ad projects have a single episode), prepare and review reference sheets for characters, scenes, and props in Assets, then generate shots and voiceover using storyboard-to-video or reference-to-video mode. Arrange the timeline in Edit and export a final video or Jianying draft. For content types, generation modes, and review checkpoints, see [Workflows and Modes](https://docs.arc-reel.com/en/guide/workflows).
 
 ## Quick Start
+
+### Desktop app
+
+Download the installer from [GitHub Releases](https://github.com/ArcReel/ArcReel/releases/latest) or the [ArcReel website](https://arc-reel.com). Docker is not required.
+
+- **macOS**: Apple Silicon (`arm64`) only. Download the `.dmg` file. The app is signed and notarized by Apple.
+- **Windows**: x64. Download the `-x64-setup.exe` file. The installer is currently unsigned, so Windows SmartScreen may show a warning on first run.
+
+The desktop app is in beta. For installation steps and data folders, see [Install the desktop app](https://docs.arc-reel.com/en/guide/getting-started#install-desktop). If you already run ArcReel with Docker or from source, see [Move to the desktop app](https://docs.arc-reel.com/en/guide/upgrade-1.0#migrate-to-desktop).
+
+### Self-host with Docker
 
 Install Docker and Docker Compose, then run:
 
@@ -157,11 +169,15 @@ cp .env.example .env
 docker compose up -d
 ```
 
+If the image pull fails, use the `ghcr.io` image, configure a proxy, or build locally. See [Alternatives When Image Pulls Fail](https://docs.arc-reel.com/en/ops/deployment#image-pull-alternatives).
+
 Open <http://localhost:1241> in your browser and sign in as `admin`. If `AUTH_PASSWORD` is empty, ArcReel generates a random password on first startup and writes it back to `deploy/.env`.
 
 > Default Compose publishes port `1241` on all host interfaces. Before enabling remote access, configure authentication and connect through an HTTPS reverse proxy, a VPN, or a secure tunnel. See [Reverse Proxy and HTTPS](https://docs.arc-reel.com/en/ops/deployment#reverse-proxy-and-https).
 
-After signing in, open **Settings**, configure the ArcReel Agent and the text, image, video, and other generation capabilities, then create a project.
+### Initial setup
+
+Open **Settings**, configure the ArcReel Agent and the text, image, video, and other generation capabilities, then create a project.
 
 For the complete first-run workflow, see [Getting Started](https://docs.arc-reel.com/en/guide/getting-started). For production deployment, upgrades, backups, and reverse proxies, see [Deployment and Operations](https://docs.arc-reel.com/en/ops/deployment).
 
@@ -176,7 +192,7 @@ For the complete first-run workflow, see [Getting Started](https://docs.arc-reel
 Scan the QR code to join the ArcReel Feishu community for help, release updates, and workflow discussions:
 
 <p align="center">
-  <img src="docs/assets/feishu-qr.png" alt="ArcReel Feishu Community QR Code" width="280">
+  <img src="docs/assets/feishu-qr.png" alt="ArcReel Feishu Community QR Code" width="220">
 </p>
 
 Reproducible bugs and focused feature requests are welcome in [GitHub Issues](https://github.com/ArcReel/ArcReel/issues).

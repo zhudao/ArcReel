@@ -7,9 +7,11 @@ from typing import cast
 
 import pytest
 
+from lib.artifacts.artifact_currency import ArtifactCurrencyResolver
 from lib.artifacts.artifact_manifest import (
     ArtifactBasis,
     ArtifactKey,
+    ArtifactStatus,
     ProjectArtifactManifestAdapter,
 )
 from lib.artifacts.generation_input import FrozenGenerationInput
@@ -17,6 +19,9 @@ from lib.infra.api_errors import BadRequestError
 from lib.project.project_schema import CURRENT_PROJECT_SCHEMA_VERSION
 from server.services.tasks import formal_image_commit, generation_tasks
 from tests.fakes import hook_claim_recheck, stage_and_commit, use_generation_context, use_project_manager
+from tests.integration.server.services.grid.test_grid_split_service import grid_with_image as grid_with_image
+from tests.integration.server.services.grid.test_grid_split_service import project_with_script as project_with_script
+from tests.integration.server.services.grid.test_grid_split_service import split_storyboards as split_storyboards
 from tests.integration.server.services.tasks.generation_tasks_support import (
     FakeGenerator,
     fake_resolve_ctx,
@@ -31,6 +36,44 @@ pytestmark = pytest.mark.usefixtures("bound_db_factory")
 
 
 class TestGenerationTasks:
+    @pytest.mark.parametrize("edit_prompt", [False, True], ids=["sibling-writeback", "authored-edit"])
+    async def test_storyboard_waiting_for_submission_during_sibling_commit(self, tmp_path, monkeypatch, edit_prompt):
+        pm, project_path = seed_real_task_project(tmp_path, register_sheets=True)
+        payload = {"script_file": "episode_1.json", "prompt": "queued prompt"}
+
+        class _BatchGenerator(FakeGenerator):
+            async def generate_image_async(self, **kwargs):
+                # Task 2 has frozen its inputs. Finish task 1 before its final admission check.
+                if kwargs["resource_id"] == "E1S02":
+                    await generation_tasks.execute_storyboard_task("demo", "E1S01", payload)
+                    if edit_prompt:
+                        await asyncio.to_thread(
+                            mutate_script_json,
+                            project_path,
+                            lambda s: s["segments"][1].update(image_prompt="新镜头"),
+                        )
+                await kwargs["before_submit"]()
+                return await super().generate_image_async(**kwargs)
+
+        generator = _BatchGenerator(project_path)
+        use_project_manager(monkeypatch, pm)
+        use_generation_context(monkeypatch, fake_resolve_ctx(generator))
+        manifest = ProjectArtifactManifestAdapter(project_path)
+        second = generation_tasks.execute_storyboard_task("demo", "E1S02", payload)
+        if edit_prompt:
+            with pytest.raises(ValueError, match="formal artifact input changed since it was selected: scripts/"):
+                await second
+            assert [call["resource_id"] for call in generator.image_calls] == ["E1S01"]
+            assert manifest.get_entry(ArtifactKey.episode_storyboard(1, "E1S02")) is None
+        else:
+            await second
+            script = pm.load_script("demo", "episode_1.json")
+            for item in script["segments"][:2]:
+                resource_id = item["segment_id"]
+                entry = manifest.get_entry(ArtifactKey.episode_storyboard(1, resource_id))
+                assert entry is not None
+                assert item["generated_assets"]["storyboard_image"] == entry.artifact_path
+
     async def test_storyboard_skips_manifest_registration_when_version_lookup_fails(self, tmp_path, monkeypatch):
         pm, project_path = seed_real_task_project(tmp_path)
         registered: list[tuple[tuple[object, ...], dict[str, object]]] = []
@@ -72,6 +115,38 @@ class TestGenerationTasks:
         entry = ProjectArtifactManifestAdapter(project_path).get_entry(ArtifactKey.episode_storyboard(1, "E1S01"))
         assert entry is not None
         assert entry.artifact_path == "storyboards/scene_E1S01.png"
+
+    async def test_unselected_storyboard_candidate_preserves_grid_cell(self, split_storyboards):
+        from lib.artifacts.version_manager import VersionManager
+        from lib.generation.generation_queue import claimed_media_task
+
+        root, grid = split_storyboards
+        versions = VersionManager(root)
+        versions.restore_version("storyboards", "E1S01", 1, root / "storyboards/scene_E1S01.png")
+        queued_before_manual_selection = "2020-01-01T00:00:00"
+        payload = {"script_file": grid.script_file, "prompt": "scene 1"}
+        with claimed_media_task.set(
+            {
+                "project_name": "test-project",
+                "task_type": "storyboard",
+                "script_file": grid.script_file,
+                "payload": payload,
+                "candidate_group_id": "group",
+                "candidate_index": 1,
+                "batch_id": "batch",
+                "queued_at": queued_before_manual_selection,
+            }
+        ):
+            result = await generation_tasks.execute_storyboard_task("test-project", "E1S01", payload)
+
+        assert result["version"] == 2
+        assert versions.get_current_version("storyboards", "E1S01") == 1
+        resolver = ArtifactCurrencyResolver(root)
+        key = ArtifactKey.episode_storyboard(1, "E1S01")
+        basis = resolver.resolve_basis(key)
+        assert basis is not None
+        assert basis.kind == "artifact-visual/grid-member"
+        assert resolver.compare(key, artifact_path="storyboards/scene_E1S01.png").status is ArtifactStatus.CURRENT
 
     async def test_schema8_storyboard_refuses_unclaimed_asset_sheets_before_provider(self, tmp_path, monkeypatch):
         """资产图文件在但清单未登记即不可用：生成在解析供应商之前被拒，一次报全。"""
