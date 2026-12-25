@@ -867,7 +867,7 @@ class GenerationWorker:
                 return
             reason = encode_task_failure_message(exc)
             logger.exception("任务失败 %s (type=%s, provider=%s)", task_id, task_type, provider_id)
-            await run_noninterruptible_async(self._writes.failed(task_id, reason))
+            await run_noninterruptible_async(self._writes.failed(task_id, reason, cause=exc))
             return
 
         written = await run_noninterruptible_async(self._writes.succeeded(task_id, result, claim=claim))

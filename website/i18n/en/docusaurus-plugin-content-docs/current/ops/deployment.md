@@ -23,7 +23,7 @@ ArcReel is currently designed as a self-hosted single-user system for a single t
 
 ### Desktop App {#desktop-app}
 
-For installation steps, see [Getting Started](../guide/getting-started.md#install-desktop). The desktop app is in beta. It runs the backend on your computer, listens only on the loopback address, and always uses the SQLite database in its data folder.
+For installation steps, see [Getting Started](../guide/getting-started.md#install-desktop). The desktop app runs the backend on your computer, listens only on the loopback address, and always uses the SQLite database in its data folder.
 
 | Platform | Installer | Signing | Default Data Folder |
 |---|---|---|---|
@@ -31,10 +31,13 @@ For installation steps, see [Getting Started](../guide/getting-started.md#instal
 | Windows (x64) | `ArcReel-<version>-x64-setup.exe` | Unsigned; SmartScreen may show a warning on first run | `%LOCALAPPDATA%\ArcReel\data` |
 
 - **Data folder**: the layout matches the data root in [Persistent Directories](#sqlite-volumes). Open or change the folder under **Settings → Storage & Trash → Local data folder**. Changing the folder does not move existing projects. Wait for running tasks to finish and cancel any queued tasks, then quit the desktop app, copy the entire folder, and switch to the new location. Do not use a synced folder such as OneDrive.
+- **Startup recovery**: if the app can’t use the data folder, check the path and reason shown at startup. Click **Choose Another Folder** or, for a custom folder, **Reset to Default**. The app restarts automatically after switching folders. Existing projects stay in the original folder. If `ARCREEL_DATA_DIR` is set, fix the folder permissions or change or unset the variable and reopen the app.
 - **Backup**: wait for running tasks to finish and cancel any queued tasks, quit the desktop app, then copy the entire data folder.
 - **Updates**: the desktop app checks for and downloads updates automatically. When the download finishes, click **Restart and update** under **Settings → About**. Back up the data folder before updating.
 - **Sign-in**: the local workspace does not require sign-in and does not read `.env`.
-- **Remote instances**: connect to a deployed ArcReel instance under **Settings → General → Workspace connections**. Its data stays on the remote instance.
+- **Remote instances**: connect to a deployed ArcReel instance under **Settings → General → Workspace connections**. Its data stays on the remote instance. Use the workspace button at the top left to switch to the local workspace or another saved connection. **Manage Connections Locally…** switches to the local workspace and opens connection settings. Even on a remote sign-in page, press `Ctrl+Shift+L` on Windows or `⌘+Shift+L` on macOS to return to the local workspace. If the page reports unsaved changes or stops responding, the app asks for confirmation before switching. If the server reports a version older than 1.0.0, the app warns that some features may be unavailable. You can still connect.
+
+If the system cannot start local services, check permissions and your security software’s quarantine history, then click **Restart**. If files are missing, a module fails to load, or the bundled Python runtime repeatedly exits early, click **Download Installer** to open GitHub Releases. Download the installer for your platform, quit ArcReel, back up the data folder, and reinstall the app.
 
 If you already run ArcReel with Docker or from source, see [Move to the Desktop App](../guide/upgrade-1.0.md#migrate-to-desktop). The rest of this document covers Docker and source deployments.
 
@@ -296,8 +299,8 @@ The default deployment examples currently include these core variables:
 | `ARCREEL_DATA_DIR` | `projects` | Data root; projects, the default SQLite database, logs, and Vertex credentials all live under it |
 | `CORS_ORIGINS` | Wildcard | When narrowed to an allowlist, browser MCP client origins must be listed too |
 | `ARCREEL_OFFICIAL_SERVICE_URL` | Built-in official service address | The official service behind market install counts, ratings, and submissions; set it to empty to turn it off entirely, leaving the market to read market sources only |
-| `DO_NOT_TRACK` | Unset | Set to `1` to disable anonymous usage and diagnostics reporting. Takes precedence over `ARCREEL_TELEMETRY_ENABLED` |
-| `ARCREEL_TELEMETRY_ENABLED` | `true` | Send anonymous usage and diagnostic data to the official service |
+| `DO_NOT_TRACK` | Unset | Set to `1` to disable usage and diagnostics reporting. Takes precedence over `ARCREEL_TELEMETRY_ENABLED` |
+| `ARCREEL_TELEMETRY_ENABLED` | `true` | Send usage statistics and diagnostics to the official service. Generation tasks, endpoint trials and usage reports may include the provider category or domain, endpoint and media types, model ID and a hash of the model namespace. Failures may also include the stage, error code, HTTP status and ComfyUI node and exception types. Exception messages and stack traces are excluded |
 
 Notes:
 
@@ -387,6 +390,8 @@ The bundled Compose files set a default 60-second total container stop grace per
 
 These steps apply to instances that already run `v0.40.0` or later. Upgrade older instances to `v0.40.0` first. If the data root still uses the old layout, follow [Data Root Layout Migration](#data-root-layout-migration).
 
+When upgrading from `v0.40.0` to `1.0.0`, update your `docker-compose.yml` to match the new `deploy/docker-compose.yml`. Add the Harness state mounts and remove `seccomp:unconfined`, `apparmor:unconfined`, and `NET_ADMIN`. The 1.0 image no longer includes the `bwrap` sandbox, so skip the old `docker compose run --rm arcreel bwrap --ro-bind / / true` check.
+
 From `deploy/` (if you pinned the image to `0.40.0` in Section 5.4, first change `image` in the Compose file back to your target 1.0 tag such as `arcreel/arcreel:1.0.0` or `arcreel/arcreel:latest`):
 
 ```bash
@@ -402,6 +407,8 @@ curl -f http://localhost:1241/health
 ### 5.3 Upgrade the Production Deployment {#upgrade-postgresql-deployment}
 
 The instance must likewise already run `v0.40.0` or later. Upgrade older instances to `v0.40.0` first; see [Data Root Layout Migration](#data-root-layout-migration).
+
+When upgrading from `v0.40.0` to `1.0.0`, update your `docker-compose.yml` to match the new `deploy/production/docker-compose.yml`. Add the Harness state mounts and remove `seccomp:unconfined`, `apparmor:unconfined`, and `NET_ADMIN`. The 1.0 image no longer includes the `bwrap` sandbox, so skip the old `docker compose run --rm arcreel bwrap --ro-bind / / true` check.
 
 From `deploy/production/` (if you pinned the image to `0.40.0` in Section 5.4, first change `image` in the Compose file back to your target 1.0 tag such as `arcreel/arcreel:1.0.0` or `arcreel/arcreel:latest`):
 

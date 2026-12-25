@@ -3,6 +3,7 @@ type Cause =
   | "data_dir"
   | "provider_secret"
   | "missing_runtime"
+  | "missing_module"
   | "port_in_use"
   | "db_locked"
   | "stall_timeout"
@@ -23,7 +24,14 @@ const causes: [RegExp, Cause, Kind, string, string][] = [
     "A conflicting model API key was found in the environment. Clear it and restart.",
   ],
   [
-    /ModuleNotFoundError|ImportError|no module named|missing runtime|invalid runtime|runtime-manifest|ENOENT/i,
+    /^(?:ModuleNotFoundError|ImportError)\b|no module named/im,
+    "missing_module",
+    "persistent",
+    "内置 Python 无法加载所需模块。请下载安装包，退出 ArcReel 后重新安装。",
+    "The bundled Python runtime could not load a required module. Download the installer, quit ArcReel and reinstall it.",
+  ],
+  [
+    /missing runtime|invalid runtime|runtime-manifest/i,
     "missing_runtime",
     "persistent",
     "应用核心文件不完整，可能被安全软件误拦或安装未完成。重新安装 ArcReel 通常即可恢复。",
@@ -51,14 +59,28 @@ const causes: [RegExp, Cause, Kind, string, string][] = [
     "Local services took too long to respond. Click Restart to try again.",
   ],
   [
-    /spawn|EACCES|EPERM/i,
+    /^(?:Error: )?spawn\b|EACCES|EPERM/i,
     "blocked_spawn",
     "persistent",
-    "本地服务被系统或安全软件阻止运行。将其加入信任名单后重试，或重新安装应用。",
-    "Local services were blocked from running. Allow ArcReel in your security settings or reinstall.",
+    "系统无法启动本地服务。请检查运行权限和安全软件的隔离记录，再点击「重新启动」。若文件缺失，请重新安装 ArcReel。",
+    "The system could not start local services. Check permissions and quarantine history, then click Restart. Reinstall ArcReel if files are missing.",
   ],
 ];
-export function classifyFailure(message: string) {
+export function classifyFailure(message: string, exitedBeforeBoot = false) {
+  if (exitedBeforeBoot) {
+    const exception = message.match(/^(ModuleNotFoundError|ImportError):/m);
+    if (!exception)
+      return {
+        cause: "early_exit" as const,
+        kind: "unknown" as const,
+        retry: false,
+        conclusion: {
+          zh: "内置 Python 在本地服务启动前退出。请点击「重新启动」。若问题持续，请复制诊断信息并重新安装 ArcReel。",
+          en: "The bundled Python runtime exited before local services started. Click Restart. If this keeps happening, copy diagnostics and reinstall ArcReel.",
+        },
+      };
+    message = exception[1];
+  }
   const [, cause, kind, zh, en] = causes.find(([pattern]) =>
     pattern.test(message),
   ) ?? [
@@ -68,5 +90,25 @@ export function classifyFailure(message: string) {
     "ArcReel 本地服务意外退出。可先点击「重新启动」；如反复出现，请复制诊断信息提交反馈。",
     "ArcReel stopped unexpectedly. Try clicking Restart, or copy diagnostics to share with support.",
   ];
-  return { cause, kind, retry: kind === "transient", conclusion: { zh, en } };
+  // Only allow listed codes and operations out of local diagnostics.
+  const errno = message.match(
+    /\b(EPERM|EACCES|ENOENT|ENOTDIR|EISDIR|ENOSPC|EROFS|EEXIST|EBUSY|EMFILE|ENFILE|EINVAL|ENAMETOOLONG|EIO|EADDRINUSE|ETIMEDOUT|EAGAIN)\b/,
+  )?.[1];
+  const syscall = message.match(/, (mkdir|stat|open|unlink)\b/)?.[1];
+  const op =
+    cause === "data_dir"
+      ? syscall === "mkdir"
+        ? "mkdir"
+        : "probe"
+      : /\bspawn\b/i.test(message)
+        ? "spawn"
+        : syscall;
+  return {
+    cause,
+    kind,
+    errno,
+    op,
+    retry: kind === "transient",
+    conclusion: { zh, en },
+  };
 }

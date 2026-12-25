@@ -5,7 +5,7 @@
 1. **记账括号**（``record`` async context manager）—— image / audio / video / text 四条生成
    路径用。进入即落 pending 行并在块内暴露 ``call_id``（任务调用以 ``api_calls.task_id``
    关联）；成功以 ``call.success(result)`` 显式递交 backend 结果对象；``Exception`` 分支自动
-   翻 failed（原文截断落 ``error_message``，可识别的失败类别另落 ``error_code`` + ``error_params``，
+   翻 failed（脱敏文本截断落 ``error_message``，可识别的失败类别另落 ``error_code`` + ``error_params``，
    见 :mod:`lib.billing.call_failure`）后原样重抛，且记账失败不吞原异常；``CancelledError`` 先结算为
    cancelled（零费用）再原样重抛；正常退出未声明成功抛 ``RuntimeError``。
 2. **resume 补账**（``resume_success`` / ``resume_failed`` / ``resume_cancelled``）—— 按 ``call_id`` 精准翻 pending，
@@ -45,8 +45,8 @@ from lib.billing.metering import RequestTokens, Usage, token_usage
 from lib.db import safe_session_factory
 from lib.db.base import DEFAULT_USER_ID
 from lib.db.repositories.usage_repo import AgentModelCall, SettlementInput, UsageRepository
-from lib.infra.logging_utils import redact_diagnostic_text, sanitize_diagnostic_payload
 from lib.project.project_change_hints import emit_project_change_batch
+from lib.telemetry.normalize import classify_transport_error
 
 logger = logging.getLogger(__name__)
 
@@ -142,20 +142,6 @@ def _text_settlement(requests: Sequence[RequestTokens]) -> SettlementInput:
         cache_write_5m_tokens=totals.get("cache_write_5m_tokens"),
         cache_write_1h_tokens=totals.get("cache_write_1h_tokens"),
         usage=tuple(usage) or (Usage(),),
-    )
-
-
-def _sanitize_failure(failure: CallFailure) -> CallFailure:
-    """持久化账本失败字段前统一脱敏，防止预签名查询串或回源 token 落入 api_calls。"""
-    sanitized_params = (
-        sanitize_diagnostic_payload(failure.error_params, redact_text=redact_diagnostic_text)
-        if failure.error_params is not None
-        else None
-    )
-    return CallFailure(
-        error_code=failure.error_code,
-        error_params=sanitized_params,
-        error_message=redact_diagnostic_text(failure.error_message),
     )
 
 
@@ -287,14 +273,21 @@ class Ledger:
         """resume 过期/失败补账：翻 pending → failed，零费用不重扣（幂等 0/1）。
 
         ``failure`` 收调用方手上的异常或失败原文，经 ``classify_call_failure`` 编码后落库：
-        ``error_message`` 是原文，认得出的类型再落 ``error_code`` / ``error_params``。不给
+        ``error_message`` 是脱敏文本，认得出的类型再落 ``error_code`` / ``error_params``。不给
         失败信息时那三列保持空——记录表对这些行只有一个「失败」状态，没有短语也没有原文。
         """
+        classified = None if failure is None else classify_call_failure(failure)
+        fallback_code = (
+            classify_transport_error(failure)
+            if isinstance(failure, BaseException) and (classified is None or classified.error_code is None)
+            else None
+        )
         return await self._finalize(
             call_id=call_id,
             status=CallStatus.FAILED,
             settlement=SettlementInput(cost_amount=0.0),
-            failure=None if failure is None else classify_call_failure(failure),
+            failure=classified,
+            telemetry_error_code=fallback_code,
         )
 
     async def resume_cancelled(self, *, call_id: int) -> int:
@@ -422,24 +415,37 @@ class Ledger:
         """
         try:
             failure = classify_call_failure(exc)
+            fallback_code = classify_transport_error(exc) if failure.error_code is None else None
             await self._settle(
-                self._write_failed(call_id, failure, _text_settlement(requests) if requests else SettlementInput())
+                self._write_failed(
+                    call_id,
+                    failure,
+                    _text_settlement(requests) if requests else SettlementInput(),
+                    telemetry_error_code=fallback_code,
+                )
             )
         except Exception:
             logger.exception("ledger 失败分支记账写入自身失败 call_id=%s（原异常照常重抛）", call_id)
             return False
         return True
 
-    async def _write_failed(self, call_id: int, failure: CallFailure, settlement: SettlementInput) -> None:
-        safe = _sanitize_failure(failure)
+    async def _write_failed(
+        self,
+        call_id: int,
+        failure: CallFailure,
+        settlement: SettlementInput,
+        *,
+        telemetry_error_code: str | None = None,
+    ) -> None:
         async with self._session_factory() as session:
             await UsageRepository(session).finish_call(
                 call_id,
                 status=CallStatus.FAILED,
                 settlement=settlement,
-                error_message=safe.error_message,
-                error_code=safe.error_code,
-                error_params=safe.error_params,
+                error_message=failure.error_message,
+                error_code=failure.error_code,
+                error_params=failure.error_params,
+                telemetry_error_code=telemetry_error_code,
             )
 
     async def _finish_cancelled(self, call_id: int) -> bool:
@@ -462,18 +468,24 @@ class Ledger:
             )
 
     async def _finalize(
-        self, *, call_id: int, status: CallStatus, settlement: SettlementInput, failure: CallFailure | None = None
+        self,
+        *,
+        call_id: int,
+        status: CallStatus,
+        settlement: SettlementInput,
+        failure: CallFailure | None = None,
+        telemetry_error_code: str | None = None,
     ) -> int:
-        safe = None if failure is None else _sanitize_failure(failure)
         async with self._session_factory() as session:
             repo = UsageRepository(session)
             affected = await repo.finalize_pending_by_call_id(
                 call_id=call_id,
                 status=status,
                 settlement=settlement,
-                error_message=None if safe is None else safe.error_message,
-                error_code=None if safe is None else safe.error_code,
-                error_params=None if safe is None else safe.error_params,
+                error_message=None if failure is None else failure.error_message,
+                error_code=None if failure is None else failure.error_code,
+                error_params=None if failure is None else failure.error_params,
+                telemetry_error_code=telemetry_error_code,
             )
             project_name = await repo.get_call_project_name(call_id) if affected else None
         self._emit_recorded(project_name, call_id, status)

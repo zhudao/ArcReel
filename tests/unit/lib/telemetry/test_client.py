@@ -577,12 +577,13 @@ async def test_agent_turn_captures_assistant_error_and_buckets_acp_tool_titles(m
         await loop.handle_engine_frame(
             managed, {"type": "system", "subtype": "session_state_changed", "state": "running"}
         )
-        for tid, title in (
-            ("t1", "Read /Users/alice/secret_novel.md"),
-            ("t2", "mcp__arcreel__generate_image"),
-            ("t3", "mcp__notion__query_secret"),
-            ("t4", "Bash"),
-            ("t5", "SecretCustomerProject"),
+        for tid, title, is_err in (
+            ("t1", "Read /Users/alice/secret_novel.md", True),
+            ("t2", "mcp__arcreel__generate_image", True),
+            ("t3", "mcp__notion__query_secret", True),
+            ("t4", "Bash", True),
+            ("t5", "SecretCustomerProject", True),
+            ("t6", "mcp__arcreel__get_episode_script", False),
         ):
             await loop.handle_engine_frame(
                 managed,
@@ -599,7 +600,7 @@ async def test_agent_turn_captures_assistant_error_and_buckets_acp_tool_titles(m
                 managed,
                 {
                     "type": "user",
-                    "content": [{"type": "tool_result", "tool_use_id": tid, "content": "err", "is_error": True}],
+                    "content": [{"type": "tool_result", "tool_use_id": tid, "content": "ok", "is_error": is_err}],
                 },
             )
         await loop.handle_engine_frame(
@@ -616,7 +617,14 @@ async def test_agent_turn_captures_assistant_error_and_buckets_acp_tool_titles(m
         assert turn_event["event"] == "agent_turn_finished"
         props = turn_event["properties"]
         assert props["failure_key"] == "authentication_failed"
-        assert props["tool_calls"] == 5
+        assert props["tool_calls"] == 6
+        assert props["used_tools"] == [
+            "Bash",
+            "custom_tool",
+            "external_mcp",
+            "mcp__arcreel__generate_image",
+            "mcp__arcreel__get_episode_script",
+        ]
         assert props["failed_tools"] == [
             "custom_tool",
             "mcp__arcreel__generate_image",
@@ -627,4 +635,274 @@ async def test_agent_turn_captures_assistant_error_and_buckets_acp_tool_titles(m
         assert "alice" not in str(turn_event)
     finally:
         telemetry._queue.clear()
+        telemetry._enabled = False
+
+
+async def test_remote_mcp_tool_rolls_up_outcomes_and_error_codes(tmp_path, monkeypatch):
+    from pydantic import BaseModel
+
+    from lib.project.project_manager import ProjectManager
+    from lib.telemetry.client import telemetry
+    from server.agent_toolset.declaration import READ_CHECK, ToolDeclaration, ToolRisk
+    from server.agent_toolset.remote import remote_tool
+    from server.agent_toolset.toolset import AGENT_TOOLSET
+    from server.services.runtime import CallerContext, Services, ToolOutcome
+
+    class _Empty(BaseModel):
+        pass
+
+    async def _soft_fail(_req, _scope, _caller, _services):
+        return ToolOutcome(value={"success": False})
+
+    projects = ProjectManager(tmp_path)
+    projects.create_project("demo")
+    services = Services.defaults(projects)
+    by_name = {decl.name: decl for decl in AGENT_TOOLSET}
+
+    def caller():
+        return CallerContext(user_id="default", source="mcp", token_fingerprint="fp")
+
+    soft_fail_decl = ToolDeclaration(
+        name="patch_episode_script",
+        description="Soft error test",
+        request_model=_Empty,
+        migration=READ_CHECK,
+        domain_key="result",
+        handler=_soft_fail,
+        risk=ToolRisk.EDIT,
+        is_error=lambda val: not val["success"],
+    )
+    t_list = remote_tool(by_name["list_projects"], projects=projects, services=services, caller=caller)
+    t_script = remote_tool(by_name["get_episode_script"], projects=projects, services=services, caller=caller)
+    t_soft = remote_tool(soft_fail_decl, projects=projects, services=services, caller=caller)
+
+    monkeypatch.setenv("ARCREEL_TELEMETRY_FORCE", "1")
+    telemetry._enabled = True
+    telemetry._queue.clear()
+    telemetry._mcp.drain(force=True)
+    try:
+        res1 = await t_list.run({})
+        res2 = await t_list.run({})
+        res3 = await t_script.run({"project": "missing_project", "episode": 1})
+        res4 = await t_soft.run({"project": "demo"})
+        assert not res1.is_error
+        assert not res2.is_error
+        assert res3.is_error
+        assert res4.is_error
+
+        rollups = telemetry._mcp.drain(force=True)
+        by_key = {(r["source"], r["client_name"], r["tool_name"], r["ok"], r["error_code"]): r for r in rollups}
+        assert by_key[("mcp", "unknown", "list_projects", True, None)]["call_count"] == 2
+        assert by_key[("mcp", "unknown", "get_episode_script", False, "invalid_project")]["call_count"] == 1
+        assert by_key[("mcp", "unknown", "patch_episode_script", False, "tool_error")]["call_count"] == 1
+    finally:
+        telemetry._queue.clear()
+        telemetry._mcp.drain(force=True)
+        telemetry._enabled = False
+
+
+async def test_remote_mcp_middleware_captures_client_host_unknown_tools_and_project_created(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from mcp import Client
+    from mcp.client.streamable_http import streamable_http_client
+    from mcp.types import Implementation
+
+    from lib.project.project_manager import ProjectManager
+    from lib.telemetry.client import telemetry
+    from server.mcp.remote_mcp import ArcApiKeyVerifier, build_remote_mcp_server, mount_remote_mcp, remote_mcp_app
+    from server.services.runtime import Services
+    from tests.fakes import FakeConfigResolver
+
+    projects = ProjectManager(tmp_path)
+    services = Services(projects=projects, capabilities=FakeConfigResolver())
+
+    async def verify_api_key(token: str):
+        return {"sub": "apikey:test", "via": "apikey"} if token == "arc-valid" else None
+
+    server = build_remote_mcp_server(
+        projects=projects,
+        services=services,
+        token_verifier=ArcApiKeyVerifier(verify_api_key),
+    )
+    app = FastAPI()
+    mount_remote_mcp(app, remote_mcp_app(server))
+
+    monkeypatch.setenv("ARCREEL_TELEMETRY_FORCE", "1")
+    telemetry._enabled = True
+    telemetry._queue.clear()
+    telemetry._mcp.drain(force=True)
+    try:
+        async with server.session_manager.run():
+            # 1) Legacy 2025-03-26 handshake + stateless tool calls + unknown tool + create_project
+            legacy_headers = {
+                "Authorization": "Bearer arc-valid",
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+                "User-Agent": "python-httpx/0.28.1",
+            }
+            async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), headers=legacy_headers) as http:
+                init_resp = await http.post(
+                    "http://127.0.0.1/mcp",
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": {},
+                            "clientInfo": {"name": "cursor-vscode", "version": "0.48.0"},
+                        },
+                    },
+                )
+                assert init_resp.status_code == 200
+                create_resp = await http.post(
+                    "http://127.0.0.1/mcp",
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "create_project",
+                            "arguments": {"name": "mcp-demo", "title": "MCP Demo"},
+                        },
+                    },
+                )
+                assert create_resp.status_code == 200
+                unknown_resp = await http.post(
+                    "http://127.0.0.1/mcp",
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {"name": "hallucinated_tool_name", "arguments": {}},
+                    },
+                )
+                assert unknown_resp.status_code == 200
+
+            # 2) Modern 2026-07-28 client with per-request clientInfo metadata
+            async with (
+                httpx2.AsyncClient(
+                    transport=httpx2.ASGITransport(app=app),
+                    headers={"Authorization": "Bearer arc-valid", "User-Agent": "undici"},
+                ) as http,
+                Client(
+                    streamable_http_client("http://127.0.0.1/mcp", http_client=http),
+                    client_info=Implementation(name="claude-code", version="2.1.0"),
+                ) as client_conn,
+            ):
+                listed = await client_conn.call_tool("list_projects", {})
+                assert not listed.is_error
+
+            # 3) Header fallback on shared API key when vendor header identifies a distinct client
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app),
+                headers={
+                    "Authorization": "Bearer arc-valid",
+                    "Accept": "application/json, text/event-stream",
+                    "Content-Type": "application/json",
+                    "X-Anthropic-Client": "claude-desktop",
+                    "User-Agent": "undici",
+                },
+            ) as http:
+                header_resp = await http.post(
+                    "http://127.0.0.1/mcp",
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 4,
+                        "method": "tools/call",
+                        "params": {"name": "list_projects", "arguments": {}},
+                    },
+                )
+                assert header_resp.status_code == 200
+
+        rollups = telemetry._mcp.drain(force=True)
+        by_key = {(r["client_name"], r["tool_name"], r["ok"], r["error_code"]): r["call_count"] for r in rollups}
+        assert by_key[("cursor", "create_project", True, None)] == 1
+        assert by_key[("cursor", "__unknown__", False, "unknown_tool")] == 1
+        assert by_key[("claude-code", "list_projects", True, None)] == 1
+        assert by_key[("claude-desktop", "list_projects", True, None)] == 1
+
+        created_events = [e["properties"] for e in telemetry._queue if e["event"] == "project_created"]
+        assert len(created_events) == 1
+        assert created_events[0]["source"] == "mcp"
+        assert created_events[0]["content_type"] == "narration"
+        assert "mcp-demo" not in str(created_events[0])
+    finally:
+        telemetry._queue.clear()
+        telemetry._mcp.drain(force=True)
+        telemetry._enabled = False
+
+
+async def test_transport_error_fallback_populates_telemetry_without_mutating_db(db_factory, monkeypatch):
+    from sqlalchemy import select
+
+    from lib.backends.providers import CallPurpose
+    from lib.billing.ledger import Ledger
+    from lib.db.models.api_call import ApiCall
+    from lib.generation.failure_facts import observe_failure
+    from lib.generation.usage_events import failed_task_hint, record_task
+    from lib.telemetry.client import telemetry
+
+    req = httpx2.Request("POST", "https://relay.example.com/v1")
+    http_502 = httpx2.HTTPStatusError("bad gateway", request=req, response=httpx2.Response(502, request=req))
+
+    monkeypatch.setenv("ARCREEL_TELEMETRY_FORCE", "1")
+    telemetry._enabled = True
+    telemetry._queue.clear()
+    telemetry._usage.drain(force=True)
+    try:
+        ledger = Ledger(session_factory=db_factory, publish_change=lambda *_args: None)
+        with pytest.raises(httpx2.HTTPStatusError):
+            async with ledger.record(
+                provider="openai",
+                model="gpt-4o",
+                call_type="text",
+                purpose=CallPurpose.SCRIPT_GENERATION,
+                project_name="demo",
+            ):
+                raise http_502
+
+        async with db_factory() as session:
+            row = (await session.execute(select(ApiCall))).scalar_one()
+            assert row.error_code is None
+
+        usage_rollups = telemetry._usage.drain(force=True)
+        assert len(usage_rollups) == 1
+        assert usage_rollups[0]["error_code"] == "http_5xx"
+
+        with failed_task_hint.set(("t-1", observe_failure(http_502))):
+            record_task(
+                {
+                    "task_id": "t-1",
+                    "project_name": "demo",
+                    "task_type": "video",
+                    "media_type": "video",
+                    "source": "webui",
+                    "status": "failed",
+                    "provider_id": "openai",
+                    "error_message": "raw error text",
+                }
+            )
+            record_task(
+                {
+                    "task_id": "t-1",
+                    "project_name": "demo",
+                    "task_type": "video",
+                    "media_type": "video",
+                    "source": "webui",
+                    "status": "failed",
+                    "provider_id": "openai",
+                    "error_message": "[provider_rejected] {}",
+                }
+            )
+            record_task({"task_id": "t-2", "status": "failed", "error_message": "[cascade_blocked_dependency]"})
+        task_events = [e["properties"] for e in telemetry._queue if e["event"] == "task_finished"]
+        assert [(e["failure_code"], e["http_status"], e["failure_stage"]) for e in task_events] == [
+            ("http_5xx", 502, "submit"),
+            ("provider_rejected", 502, "submit"),
+            ("cascade_blocked_dependency", None, "unknown"),
+        ]
+    finally:
+        telemetry._queue.clear()
+        telemetry._usage.drain(force=True)
         telemetry._enabled = False

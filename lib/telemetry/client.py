@@ -10,6 +10,7 @@ import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import uuid4
@@ -28,6 +29,7 @@ type EventName = Literal[
     "task_finished",
     "usage_rollup",
     "agent_turn_finished",
+    "mcp_tool_rollup",
     "rework_performed",
     "delivery_completed",
 ]
@@ -69,6 +71,19 @@ def _base_properties() -> dict[str, object]:
     }
 
 
+@dataclass(frozen=True, slots=True)
+class FailureFacts:
+    failure_code: str = "unknown"
+    failure_stage: str = "unknown"
+    failure_category: str = "unknown"
+    http_status: int | None = None
+    node_type: str | None = None
+    exception_type: str | None = None
+
+    def properties(self) -> dict[str, object]:
+        return asdict(self)
+
+
 class UsageAggregator:
     def __init__(self) -> None:
         self._groups: dict[tuple, dict[str, Any]] = {}
@@ -96,6 +111,48 @@ class UsageAggregator:
         return list(groups.values())
 
 
+class McpToolAggregator:
+    def __init__(self) -> None:
+        self._groups: dict[tuple[str, str, str, bool, str | None], dict[str, Any]] = {}
+        self.deadline = time.monotonic() + 300
+
+    def add(
+        self,
+        *,
+        source: str,
+        client_name: str,
+        tool_name: str,
+        ok: bool,
+        error_code: str | None,
+        duration_ms: int,
+    ) -> None:
+        key = (source, client_name, tool_name, ok, error_code)
+        if key not in self._groups and len(self._groups) == 200:
+            return
+        group = self._groups.setdefault(
+            key,
+            {
+                "source": source,
+                "client_name": client_name,
+                "tool_name": tool_name,
+                "ok": ok,
+                "error_code": error_code,
+                "call_count": 0,
+                "duration_ms_sum": 0,
+            },
+        )
+        group["call_count"] += 1
+        group["duration_ms_sum"] += max(0, duration_ms)
+
+    def drain(self, *, force: bool = False) -> list[dict[str, Any]]:
+        now = time.monotonic()
+        if not force and now < self.deadline:
+            return []
+        self.deadline = now + 300
+        groups, self._groups = self._groups, {}
+        return list(groups.values())
+
+
 class TelemetryClient:
     def __init__(self) -> None:
         self._enabled = is_telemetry_enabled()
@@ -103,6 +160,7 @@ class TelemetryClient:
         self._base: dict[str, object] = {}
         self._queue: deque[dict[str, Any]] = deque(maxlen=500)
         self._usage = UsageAggregator()
+        self._mcp = McpToolAggregator()
         self._refresh = False
         self._stopping = False
         self._backoff_until = 0.0
@@ -120,6 +178,16 @@ class TelemetryClient:
         from lib.telemetry.normalize import anon_ref
 
         return anon_ref(self._instance_id, value) if value else None
+
+    def model_properties(self, model: str | None, *, entry_binding: str | None = None) -> dict[str, object]:
+        from lib.telemetry.normalize import normalize_model_id
+
+        model_id, known = normalize_model_id(model, entry_binding=entry_binding)
+        props: dict[str, object] = {"model_id": model_id, "model_known": known}
+        if model and not known and "/" in model and model_id not in {"unknown", "custom_redacted"}:
+            # 同一实例里区分不同命名空间的同名模型，保留原有 model_id 聚合口径。
+            props["model_namespace_hash"] = self.anon_ref(model.strip().partition("/")[0].lower())
+        return props
 
     def provider_host(self, provider: str | None, url: str | None = None) -> str:
         from lib.telemetry.normalize import normalize_provider_host
@@ -169,17 +237,13 @@ class TelemetryClient:
         if not self._enabled:
             return
         with suppress(Exception):
-            from lib.telemetry.normalize import normalize_model_id
-
-            model_id, known = normalize_model_id(model, entry_binding=entry_binding)
             safe_resolution = resolution if isinstance(resolution, str) and _RESOLUTION.fullmatch(resolution) else None
             priced_currency = currency if (cost_amount is not None or api_equivalent_cost is not None) else None
             for group in self._usage.drain():
                 self.record("usage_rollup", group)
             self._usage.add(
                 provider_host=self.provider_host(provider),
-                model_id=model_id,
-                model_known=known,
+                **self.model_properties(model, entry_binding=entry_binding),
                 call_type=call_type,
                 billing_mode=billing_mode or "metered",
                 multiplier=multiplier,
@@ -196,6 +260,30 @@ class TelemetryClient:
                 duration_seconds=duration_seconds,
                 cost_amount=cost_amount,
                 api_equivalent_cost=api_equivalent_cost,
+            )
+
+    def record_mcp_tool(
+        self,
+        tool_name: str,
+        *,
+        ok: bool,
+        error_code: str | None = None,
+        duration_ms: int = 0,
+        source: str = "mcp",
+        client_name: str = "unknown",
+    ) -> None:
+        if not self._enabled:
+            return
+        with suppress(Exception):
+            for group in self._mcp.drain():
+                self.record("mcp_tool_rollup", group)
+            self._mcp.add(
+                source=source,
+                client_name=client_name,
+                tool_name=tool_name,
+                ok=ok,
+                error_code=error_code,
+                duration_ms=duration_ms,
             )
 
     def rework(self, action: str, project: str, target: str, *, resource_type: str | None = None) -> None:
@@ -219,6 +307,10 @@ class TelemetryClient:
         provider: str | None = None,
         url: str | None = None,
         engine: str | None = None,
+        model: str | None = None,
+        endpoint_kind: str | None = None,
+        media_type: str | None = None,
+        failure: FailureFacts | None = None,
     ) -> None:
         if not self._enabled:
             return
@@ -231,6 +323,9 @@ class TelemetryClient:
                 "ok": ok,
                 "error_code": error_code,
                 "duration_ms": duration_ms or 0,
+                **(self.model_properties(model) if model else {}),
+                **({"endpoint_kind": endpoint_kind, "media_type": media_type} if endpoint_kind else {}),
+                **(failure.properties() if failure else {}),
             },
         )
 
@@ -266,7 +361,8 @@ class TelemetryClient:
                         self.record("instance_started", facts)
                         heartbeat = time.monotonic() + 86400
             with suppress(TimeoutError):
-                timeout = max(0.0, min(30.0, self._usage.deadline - time.monotonic()))
+                now = time.monotonic()
+                timeout = max(0.0, min(30.0, self._usage.deadline - now, self._mcp.deadline - now))
                 await asyncio.wait_for(self._wake.wait(), timeout=timeout)
             self._wake.clear()
             if self._stopping:
@@ -279,6 +375,8 @@ class TelemetryClient:
         async with self._flush_lock:
             for group in self._usage.drain(force=force):
                 self.record("usage_rollup", group)
+            for group in self._mcp.drain(force=force):
+                self.record("mcp_tool_rollup", group)
             if not force and time.monotonic() < self._backoff_until:
                 return
             if self._queue and not self._base:

@@ -23,7 +23,7 @@ ArcReel 当前按自部署单用户（单一可信操作员）设计，不支持
 
 ### 桌面版 {#desktop-app}
 
-安装步骤见[入门教程](../guide/getting-started.md#install-desktop)。桌面版目前处于 Beta 阶段，在本机运行后端服务，只监听回环地址，并固定使用数据目录下的 SQLite 数据库。
+安装步骤见[入门教程](../guide/getting-started.md#install-desktop)。桌面版在本机运行后端服务，只监听回环地址，并固定使用数据目录下的 SQLite 数据库。
 
 | 平台 | 安装包 | 签名状态 | 默认数据目录 |
 |---|---|---|---|
@@ -31,10 +31,13 @@ ArcReel 当前按自部署单用户（单一可信操作员）设计，不支持
 | Windows（x64） | `ArcReel-<版本>-x64-setup.exe` | 未签名，首次运行时 SmartScreen 可能弹出警告 | `%LOCALAPPDATA%\ArcReel\data` |
 
 - **数据目录**：布局与[持久化目录](#sqlite-volumes)中的数据根相同。在「设置 → 存储与回收站 → 本地数据目录」可以打开或更改目录。更改目录不会搬迁已有项目，请先等待运行中的任务结束并取消排队中的任务，再退出桌面版并复制整个目录，最后切换到新位置。不要使用 OneDrive 等同步目录。
+- **启动恢复**：如果应用无法使用数据目录，请核对启动页显示的路径和原因。点击「选择其他目录」，或在使用自定义目录时点击「恢复默认目录」。切换成功后应用会自动重新启动，原目录中的项目不会移动。若设置了环境变量 `ARCREEL_DATA_DIR`，请修复该目录的权限，或修改、移除变量后重新打开应用。
 - **备份**：先等待运行中的任务结束并取消排队中的任务，退出桌面版后复制整个数据目录。
 - **更新**：桌面版会自动检查并下载更新。下载完成后，在「设置 → 关于」点击「重启并更新」。更新前先备份数据目录。
 - **登录**：本机模式无需登录，不读取 `.env`。
-- **远程实例**：在「设置 → 通用 → 工作区连接」可以连接已部署的 ArcReel 实例，数据仍保存在远程实例上。
+- **远程实例**：在「设置 → 通用 → 工作区连接」可以连接已部署的 ArcReel 实例，数据仍保存在远程实例上。点击窗口左上角的工作区按钮可以切换到本机或其他已保存的连接。「在本机管理连接…」会切回本机并打开连接设置。在远程登录页也能按 Windows 的 `Ctrl+Shift+L` 或 macOS 的 `⌘+Shift+L` 返回本机。若页面报告有未保存的修改或没有响应，桌面版会在切换前请你确认。服务器报告的版本低于 1.0.0 时，桌面版会提示部分功能可能不可用，仍可连接。
+
+如果系统无法启动本地服务，请检查运行权限和安全软件的隔离记录，再点击「重新启动」。若提示缺少核心文件、无法加载模块，或内置 Python 反复提前退出，点击「下载安装包」打开 GitHub 发布页。下载对应平台的安装包，退出 ArcReel，备份数据目录后重新安装。
 
 已有 Docker 或源码部署时，见[迁移到桌面版](../guide/upgrade-1.0.md#migrate-to-desktop)。本文其余章节针对 Docker 与源码部署。
 
@@ -296,8 +299,8 @@ ArcReel 启动时会自动运行 Alembic 升级数据库结构；你也可以先
 | `ARCREEL_DATA_DIR` | `projects` | 数据根；项目、默认 SQLite 数据库、日志和 Vertex 凭据都在其下 |
 | `CORS_ORIGINS` | 通配 | 设为白名单时，浏览器型 MCP 客户端的 Origin 也须列入 |
 | `ARCREEL_OFFICIAL_SERVICE_URL` | 内置官方服务地址 | 市场安装量、评分与分享提交所用的官方服务；设为空即整体关闭，市场回到只读取市场源的形态 |
-| `DO_NOT_TRACK` | 未设置 | 设为 `1` 可关闭匿名使用统计和诊断数据上报，优先于 `ARCREEL_TELEMETRY_ENABLED` |
-| `ARCREEL_TELEMETRY_ENABLED` | `true` | 是否向官方服务发送匿名使用统计和诊断数据 |
+| `DO_NOT_TRACK` | 未设置 | 设为 `1` 可关闭使用统计和诊断数据上报，优先于 `ARCREEL_TELEMETRY_ENABLED` |
+| `ARCREEL_TELEMETRY_ENABLED` | `true` | 是否向官方服务发送使用统计和诊断数据。生成、试跑和用量统计可包含供应商类别或域名、端点与媒体类型、模型标识和模型命名空间哈希。失败时还可包含失败阶段、错误码、HTTP 状态码及 ComfyUI 节点类型和异常类型，不发送异常原文或堆栈 |
 
 注意：
 
@@ -387,6 +390,8 @@ Compose 默认配置 60 秒容器停机总宽限期（`stop_grace_period: 60s`�
 
 以下步骤适用于已运行 `v0.40.0` 或更高版本的实例。更早的实例必须先升级到 `v0.40.0`，其中数据根仍为旧布局的，按[数据根布局迁移](#data-root-layout-migration)操作。
 
+从 `v0.40.0` 升级到 `1.0.0` 时，先对照新版 `deploy/docker-compose.yml` 更新本地 `docker-compose.yml`，补充 Harness 状态卷挂载，移除 `seccomp:unconfined`、`apparmor:unconfined` 和 `NET_ADMIN`。1.0 镜像已移除 `bwrap` 沙箱，无需再运行旧版检查命令 `docker compose run --rm arcreel bwrap --ro-bind / / true`。
+
 在 `deploy/` 中（如果此前按 5.4 节把镜像固定为 `0.40.0`，先在 Compose 文件里把 `image` 改回目标 1.0 标签如 `arcreel/arcreel:1.0.0` 或 `arcreel/arcreel:latest`）：
 
 ```bash
@@ -402,6 +407,8 @@ curl -f http://localhost:1241/health
 ### 5.3 生产部署升级 {#upgrade-postgresql-deployment}
 
 同样要求实例已运行 `v0.40.0` 或更高版本。更早的实例先升级到 `v0.40.0`，见[数据根布局迁移](#data-root-layout-migration)。
+
+从 `v0.40.0` 升级到 `1.0.0` 时，先对照新版 `deploy/production/docker-compose.yml` 更新本地 `docker-compose.yml`，补充 Harness 状态卷挂载，移除 `seccomp:unconfined`、`apparmor:unconfined` 和 `NET_ADMIN`。1.0 镜像已移除 `bwrap` 沙箱，无需再运行旧版检查命令 `docker compose run --rm arcreel bwrap --ro-bind / / true`。
 
 在 `deploy/production/` 中（如果此前按 5.4 节把镜像固定为 `0.40.0`，先在 Compose 文件里把 `image` 改回目标 1.0 标签如 `arcreel/arcreel:1.0.0` 或 `arcreel/arcreel:latest`）：
 

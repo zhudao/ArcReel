@@ -233,21 +233,23 @@ class VideoResumeRunner:
         except NotImplementedError as exc:
             logger.warning("resume 不支持 task %s: %s", task_id, exc)
             await run_noninterruptible_async(
-                self._writes.failed(task_id, encode_failure("resume_unsupported_detail", detail=str(exc)))
+                self._writes.failed(task_id, encode_failure("resume_unsupported_detail", detail=str(exc)), cause=exc)
             )
             await run_noninterruptible_async(self.settle_unresumable_call(task, failure=exc))
             return
         except ResumeEndpointChangedError as exc:
             logger.warning("resume endpoint 已变更 task %s: %s", task_id, exc)
             await run_noninterruptible_async(
-                self._writes.failed(task_id, encode_failure("resume_endpoint_changed_detail", detail=str(exc)))
+                self._writes.failed(
+                    task_id, encode_failure("resume_endpoint_changed_detail", detail=str(exc)), cause=exc
+                )
             )
             await run_noninterruptible_async(self.settle_unresumable_call(task, failure=exc))
             return
         except ResumeExpiredError as exc:
             logger.warning("resume 已过期 task %s: %s", task_id, exc)
             await run_noninterruptible_async(
-                self._writes.failed(task_id, encode_failure("resume_expired_detail", detail=str(exc)))
+                self._writes.failed(task_id, encode_failure("resume_expired_detail", detail=str(exc)), cause=exc)
             )
             await run_noninterruptible_async(self.settle_unresumable_call(task, failure=exc))
             return
@@ -256,7 +258,9 @@ class VideoResumeRunner:
                 await fail_task_of_deleted_project(self._writes, task)
             else:
                 logger.exception("resume 失败 %s (type=%s, provider=%s)", task_id, task_type, provider_id)
-                await run_noninterruptible_async(self._writes.failed(task_id, encode_task_failure_message(exc)))
+                await run_noninterruptible_async(
+                    self._writes.failed(task_id, encode_task_failure_message(exc), cause=exc)
+                )
             await run_noninterruptible_async(self.settle_unresumable_call(task, failure=exc))
             return
 

@@ -223,7 +223,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
 async def _running_app(app: FastAPI, shutdown: ShutdownController) -> AsyncGenerator[None]:
     assert_no_provider_secrets_in_environ()
 
-    await asyncio.to_thread(log_ffmpeg_status)
+    report: Callable[[str], None] | None = getattr(app.state, "desktop_boot_reporter", None)
+    if report is None:
+        await asyncio.to_thread(log_ffmpeg_status)
 
     if os.environ.get("ARCREEL_SKIP_LEGACY_LOG_MIGRATION") != "1":
         await asyncio.to_thread(migrate_legacy_log_dir)
@@ -234,7 +236,6 @@ async def _running_app(app: FastAPI, shutdown: ShutdownController) -> AsyncGener
     ensure_auth_password()
     warn_if_auth_disabled()
 
-    report: Callable[[str], None] | None = getattr(app.state, "desktop_boot_reporter", None)
     if report is not None:
         report("migrating")
     await init_db()
@@ -383,7 +384,7 @@ async def _running_app(app: FastAPI, shutdown: ShutdownController) -> AsyncGener
         logger.info("ProjectEventService 已停止")
 
         logger.info("正在停止 Agent 会话与 GenerationWorker...")
-        from server.agent_runtime.cli_manager import get_cli_lifecycle_manager
+        from server.agent_runtime.cli_manager import cleanup_windows_pi, get_cli_lifecycle_manager
 
         results = await asyncio.gather(
             get_cli_lifecycle_manager().shutdown(),
@@ -396,11 +397,13 @@ async def _running_app(app: FastAPI, shutdown: ShutdownController) -> AsyncGener
         from lib.custom_provider.endpoint_test import shutdown_trial_runs
 
         await shutdown_trial_runs()
+        errors = [result for result in results if isinstance(result, BaseException)]
+        if sys.platform == "win32" and not errors:
+            await cleanup_windows_pi(layout, async_session_factory)
         await telemetry.stop()
         await shutdown_http_client()
         await close_db()
 
-        errors = [result for result in results if isinstance(result, BaseException)]
         if len(errors) == 1:
             raise errors[0]
         if errors:

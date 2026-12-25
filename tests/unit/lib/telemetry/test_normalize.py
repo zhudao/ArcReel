@@ -1,6 +1,12 @@
+import httpx2
 import pytest
 
-from lib.telemetry.normalize import normalize_model_id, normalize_provider_host
+from lib.telemetry.normalize import (
+    classify_transport_error,
+    normalize_mcp_client_name,
+    normalize_model_id,
+    normalize_provider_host,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -28,6 +34,12 @@ pytestmark = pytest.mark.unit
         ("https://corp.openai.azure.com", "paas:openai.azure.com"),
         ("https://alice.workers.dev", "paas:workers.dev"),
         ("https://dashscope.aliyuncs.com", "official:dashscope"),
+        ("https://coding.dashscope.aliyuncs.com/v1", "official:dashscope"),
+        ("https://ws-4199.cn-beijing.maas.aliyuncs.com/api/v1", "official:dashscope"),
+        ("https://my-proxy.aliyuncs.com/v1", "aliyuncs.com"),
+        ("https://apihub.agnes-ai.cn/v1", "official:agnes"),
+        ("https://agnes-ai.cn/v1", "official:agnes"),
+        ("https://apihub.agnes-ai.com/v1", "official:agnes"),
         ("https://ark.cn-beijing.volces.com", "official:ark"),
         ("https://us-east1-aiplatform.googleapis.com", "official:google"),
         ("https://api.arc-reel.com", "api.arc-reel.com"),
@@ -100,3 +112,52 @@ def test_compact_model_names_survive_without_org_prefix(model, expected):
 )
 def test_redacts_private_model_names(model):
     assert normalize_model_id(model) == ("custom_redacted", False)
+
+
+def test_classify_transport_error_uses_structured_status_and_exception_types():
+    req = httpx2.Request("POST", "https://relay.example.com/v1")
+
+    def status_err(code: int) -> httpx2.HTTPStatusError:
+        return httpx2.HTTPStatusError("err", request=req, response=httpx2.Response(code, request=req))
+
+    assert classify_transport_error(status_err(401)) == "http_401"
+    assert classify_transport_error(status_err(402)) == "http_402"
+    assert classify_transport_error(status_err(403)) == "http_403"
+    assert classify_transport_error(status_err(429)) == "http_429"
+    assert classify_transport_error(status_err(400)) == "http_4xx"
+    assert classify_transport_error(status_err(502)) == "http_5xx"
+    assert classify_transport_error(status_err(504)) == "timeout"
+    assert classify_transport_error(httpx2.ReadTimeout("slow", request=req)) == "timeout"
+    assert classify_transport_error(httpx2.ConnectError("down", request=req)) == "network_error"
+    assert classify_transport_error(httpx2.ProxyError("proxy down", request=req)) == "network_error"
+
+    wrapped = RuntimeError("outer")
+    wrapped.__cause__ = status_err(503)
+    assert classify_transport_error(wrapped) == "http_5xx"
+    assert classify_transport_error(ValueError("HTTP 429 rate limited text")) is None
+
+
+@pytest.mark.parametrize(
+    ("client_name", "vendor_client", "user_agent", "expected"),
+    [
+        ("claude-code", None, None, "claude-code"),
+        ("Claude Code", None, None, "claude-code"),
+        ("cursor-vscode", None, None, "cursor"),
+        ("codex-mcp-client", None, None, "codex"),
+        ("Cherry Studio 1.4.2", None, None, "cherry-studio"),
+        ("openclaw/0.9.1", None, None, "openclaw"),
+        ("my-agent/2.0", None, None, "my-agent"),
+        ("/Users/alice/agent", None, None, "custom_client"),
+        ("alice@example.com", None, None, "custom_client"),
+        ("client-abcdef123456", None, None, "custom_client"),
+        ("中文客户端", None, None, "custom_client"),
+        (None, "claude-code", "undici", "claude-code"),
+        (None, None, "Cursor/0.48.0 Electron/32", "cursor"),
+        (None, None, "python-httpx/0.28.1", "unknown"),
+        (None, None, "undici", "unknown"),
+        (None, None, "Mozilla/5.0 (Macintosh)", "unknown"),
+        (None, None, None, "unknown"),
+    ],
+)
+def test_normalize_mcp_client_name(client_name, vendor_client, user_agent, expected):
+    assert normalize_mcp_client_name(client_name, vendor_client=vendor_client, user_agent=user_agent) == expected

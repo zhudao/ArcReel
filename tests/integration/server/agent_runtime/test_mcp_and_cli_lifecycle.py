@@ -12,6 +12,7 @@ import pytest
 from fastapi import FastAPI
 
 from lib.agent.memory_facts import FactInput, SessionMemory
+from lib.config.repository import SystemSettingRepository
 from lib.db import get_async_session
 from lib.db.base import DEFAULT_USER_ID
 from lib.db.models.agent import Agent
@@ -428,7 +429,8 @@ async def test_cli_mutations_require_creator_identity(session_factory, tmp_path,
 async def test_cli_updates_cache_and_configured_agent_usage(session_factory, tmp_path):
     calls = []
 
-    async def fetch(kind):
+    async def fetch(kind, proxy_prefix):
+        assert proxy_prefix == "https://proxy.example/"
         calls.append(kind)
         return "0.180.0"
 
@@ -440,6 +442,7 @@ async def test_cli_updates_cache_and_configured_agent_usage(session_factory, tmp
     )
     app = _build_test_app(session_factory, cli_manager=manager)
     async with session_factory() as db:
+        await SystemSettingRepository(db).set("market_github_proxy_prefix", "https://proxy.example/")
         db.add(Agent(display_name="Codex", engine_kind="codex"))
         db.add(Agent(display_name="Custom", engine_kind="acp", source_kind="local_acp", cli_path="/custom"))
         await db.commit()
@@ -472,6 +475,16 @@ async def test_cli_updates_cache_and_configured_agent_usage(session_factory, tmp
         assert cached.json() == checked.json()
         assert calls.count("codex") == 1
         assert (await client.post(f"{base}/check-updates")).status_code == 200
+        assert calls.count("codex") == 2
+
+        async with session_factory() as db:
+            await SystemSettingRepository(db).set("market_github_proxy_prefix", "")
+            await db.commit()
+        after_clear = (await client.get(f"{base}/status")).json()["engines"]
+        codex = next(engine for engine in after_clear if engine["engine_kind"] == "codex")
+        assert codex["update_status"] == "unknown"
+        assert codex["latest_version"] is None
+        assert codex["checked_at"] is None
         assert calls.count("codex") == 2
 
 
@@ -638,20 +651,21 @@ async def test_editor_header_with_default_reaches_claude(session_factory, tmp_pa
     assert "private" not in config["mcpServers"]
 
 
-@pytest.mark.skipif(not sys.platform.startswith(("linux", "darwin")), reason="POSIX installers")
+@pytest.mark.skipif(sys.platform not in {"linux", "darwin", "win32"}, reason="unsupported installers")
 async def test_cli_jobs_start_poll_cancel_and_conflict(session_factory, tmp_path, monkeypatch):
-    async def stall(*args):
+    async def stall(*args, **kwargs):
         await asyncio.Event().wait()
 
     monkeypatch.setattr("server.agent_runtime.cli_installer._run", stall)
     monkeypatch.delenv("ARCREEL_CODEX_CLI_PATH", raising=False)
     monkeypatch.delenv("ARCREEL_PI_CLI_PATH", raising=False)
+    monkeypatch.setenv("ARCREEL_PI_BUNDLED_PATH", sys.executable)
     monkeypatch.setattr("server.agent_runtime.cli_installer.platform.machine", lambda: "arm64")
     manager = CliLifecycleManager(data_root=tmp_path)
     app = _build_test_app(session_factory, cli_manager=manager)
     base = "/api/v1/agent/cli"
     async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://test") as client:
-        pi = await client.post(f"{base}/pi/jobs/install")
+        pi = await client.post(f"{base}/pi/jobs/update")
         assert pi.status_code == 202
         assert (await client.delete(f"{base}/pi/jobs/{pi.json()['id']}")).json()["phase"] == "cancelled"
         saved = await client.put(f"{base}/pi/path", json={"cli_path": sys.executable})
@@ -661,6 +675,9 @@ async def test_cli_jobs_start_poll_cancel_and_conflict(session_factory, tmp_path
         assert "手动安装" in manual.json()["detail"]
         assert (await client.post(f"{base}/unknown/jobs/install")).status_code == 404
         response = await client.post(f"{base}/codex/jobs/install")
+        if sys.platform == "win32":
+            assert response.status_code == 422
+            return
         assert response.status_code == 202
         job = response.json()
         assert job["action"] == "install"
