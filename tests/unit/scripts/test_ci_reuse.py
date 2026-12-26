@@ -26,20 +26,22 @@ def test_workflow_contract(jobs: dict[str, Any]) -> None:
     assert set(action["outputs"]) == ci_reuse.DOMAINS
     matrix = jobs["backend-tests"]["strategy"]["matrix"]
     assert tuple(row["suite"] for row in matrix["include"]) == ci_reuse.SUITES
+    assert {row["suite"]: row["shard"] for row in matrix["include"] if row["path"] == "tests/integration"} == {
+        "integration-1": "1/2",
+        "integration-2": "2/2",
+    }
     assert set(jobs["ci-required"]["needs"]) == ci_reuse.required_job_ids(_domains(*ci_reuse.DOMAINS), full=True)
     assert "PR checkout ${{ github.event.number }} ${{ github.sha }}" in {
         step.get("name") for step in jobs["changes"]["steps"]
     }
 
 
-@pytest.mark.parametrize("enabled", [{"backend"}, {"frontend"}, {"backend", "frontend"}, {"website"}, {"docker"}])
-def test_optional_steps_match_successful_pr(jobs: dict[str, Any], enabled: set[str]) -> None:
-    domains = _domains(*enabled)
+def test_optional_steps_match_successful_pr(jobs: dict[str, Any]) -> None:
     for job_id, job in jobs.items():
         suites = ci_reuse.SUITES if job_id == "backend-tests" else ("",)
         for suite in suites:
             name = job.get("name", job_id).replace("${{ matrix.suite }}", suite)
-            optional = ci_reuse.optional_steps_for_job(name, domains)
+            optional = ci_reuse.optional_steps_for_job(name)
             for step in job["steps"]:
                 condition = step.get("if", "")
                 if condition.startswith("github.event_name == 'push'"):
@@ -50,21 +52,34 @@ def test_optional_steps_match_successful_pr(jobs: dict[str, Any], enabled: set[s
                         "github.event_name == 'pull_request'": False,
                         "failure()": True,
                         "failure() || cancelled()": True,
-                        "matrix.suite == 'integration'": suite != "integration",
-                        "needs.changes.outputs.frontend == 'true'": "frontend" not in enabled,
+                        "startsWith(matrix.suite, 'integration')": not suite.startswith("integration"),
                     }[condition]
                 assert (step.get("name") in optional) == skipped, (name, step)
 
 
-def test_only_frontend_changes_typecheck_before_build(jobs: dict[str, Any]) -> None:
-    steps = {step["name"]: step for step in jobs["frontend-static"]["steps"] if "name" in step}
-    assert steps["Typecheck"]["if"] == "needs.changes.outputs.frontend == 'true'"
-    assert steps["Typecheck"]["run"] == "pnpm typecheck"
-    assert "if" not in steps["Build"]
+def test_frontend_static_only_checks_frontend_changes(jobs: dict[str, Any]) -> None:
+    static = jobs["frontend-static"]
+    assert static["if"] == "needs.changes.outputs.frontend == 'true'"
+    checks = {"pnpm typecheck", "pnpm lint", "pnpm knip", "pnpm lint:deps"}
+    assert checks <= {step.get("run") for step in static["steps"]}
+    assert checks.isdisjoint(step.get("run") for step in jobs["browser-build"]["steps"])
+    assert not any("vite build" in step.get("run", "") for step in static["steps"])
+
+
+def test_live_e2e_waits_for_browser_build(jobs: dict[str, Any]) -> None:
+    build = jobs["browser-build"]
+    live = jobs["e2e-live"]
+    assert build["needs"] == "changes"
+    assert set(live["needs"]) == {"changes", "browser-build"}
+    assert build["if"] == "needs.changes.outputs.backend == 'true' || needs.changes.outputs.frontend == 'true'"
+    assert live["if"] == build["if"]
+    steps = {step["name"]: step for step in build["steps"] if "name" in step}
     assert steps["Build"]["run"].splitlines() == [
         "pnpm exec vite build",
         'node e2e/build-artifact.ts pack "$RUNNER_TEMP/browser-build"',
     ]
+    restore = yaml.safe_load((_GITHUB / "actions/restore-browser-build/action.yml").read_text(encoding="utf-8"))
+    assert steps["Upload shared browser build"]["with"]["name"] == restore["runs"]["steps"][0]["with"]["name"]
 
 
 def test_desktop_smoke_package_inputs() -> None:
@@ -92,16 +107,15 @@ def evidence() -> dict[str, Any]:
         "backend-static",
         *(f"Backend tests ({suite})" for suite in ci_reuse.SUITES),
         "postgres-compat (16)",
-        "frontend-static",
+        "browser-build",
         "e2e-live",
         "website-checks",
         "ci-required",
     ):
         step = f"PR checkout 7 {_CHECKOUT}" if name == "changes" else "Run checks"
         steps = [{"name": label, "conclusion": "success"} for label in ("Set up job", step, "Complete job")]
-        if name == "frontend-static":
-            steps.insert(1, {"name": "Typecheck", "conclusion": "skipped"})
         jobs.append({"name": name, "conclusion": "success", "steps": steps})
+    jobs.append({"name": "frontend-static", "conclusion": "skipped", "steps": []})
     return {
         "commits/main/pulls": [pull],
         _RUNS: {"workflow_runs": [run]},
@@ -183,7 +197,7 @@ def test_reject_incomplete_or_mismatched_evidence(evidence: dict[str, Any], case
         case "marker":
             jobs["changes"]["steps"][1]["name"] = "Checkout"
         case "skipped-job":
-            jobs["backend-static"]["conclusion"] = "skipped"
+            jobs["browser-build"]["conclusion"] = "skipped"
         case "skipped-step":
             jobs["backend-static"]["steps"][1]["conclusion"] = "skipped"
         case "missing-page":
@@ -203,4 +217,9 @@ def test_ci_required_reports_missing_failed_and_skipped_jobs() -> None:
         "frontend-tests": {"result": "failure"},
         "e2e-live": {"result": "skipped"},
     }
-    assert ci_required.failures(needs) == ["e2e-live: skipped", "frontend-static: missing", "frontend-tests: failure"]
+    assert ci_required.failures(needs) == [
+        "browser-build: missing",
+        "e2e-live: skipped",
+        "frontend-static: missing",
+        "frontend-tests: failure",
+    ]

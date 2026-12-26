@@ -22,26 +22,21 @@ from lib.artifacts.artifact_manifest import (
     ProjectArtifactManifestAdapter,
 )
 from lib.artifacts.artifact_planner import (
-    EpisodeScriptInputs,
     RuntimePlanningContext,
     TargetStatePlanner,
     episode_scope_for_key,
-    inspect_registered_media,
-    normalize_script_binding,
     selected_media_record,
 )
-from lib.artifacts.artifact_version_provenance import is_uploaded_video_version, parse_typed_media_version_target
-from lib.artifacts.input_gap import project_basis_records_gaps
 from lib.artifacts.sqlite_history import SQLiteHistory
-from lib.artifacts.version_manager import VersionManager, selected_manual_upload_snapshot
-from lib.project.asset_types import resolve_asset_key
+from lib.project.asset_derivatives import derivative_artifact_id
+from lib.project.asset_types import ASSET_SPECS, DERIVATIVES_FIELD, asset_name_comparison_key, resolve_asset_key
 from lib.project.project_migration_failure import ProjectMigrationError
 from lib.project.project_schema import (
     CURRENT_PROJECT_SCHEMA_VERSION,
     parse_project_schema_version,
     project_schema_is_current,
 )
-from lib.project.resource_paths import resource_relative_path
+from lib.project.resource_paths import CHARACTER_DERIVATIVE_RESOURCE_TYPE
 
 
 def read_artifact_content_digest(
@@ -151,20 +146,55 @@ class ArtifactCurrencyResolver:
             project = self._root.project
         if not project_schema_is_current(project):
             raise ProjectMigrationError("Artifact Manifest is not activated for this project schema")
-        self._availability_inputs: EpisodeScriptInputs | None = None
-        self._fallback_script: ArtifactObservation | None = None
-        self._record_gaps = project_basis_records_gaps(project)
         self._project = project
         self._runtime.index_asset_names(project)
         self._adapter = ProjectArtifactManifestAdapter(self._project_dir, legacy_history=self._runtime.history)
         self.manifest_snapshot = self._adapter.read_snapshot()
         if self._root is not None:
+            self._root.adapter = self._adapter
             self._root.manifest_snapshot = self.manifest_snapshot
             self._root.shared_observations = {}
         self._active: TargetStatePlanner | None = None
         history = SQLiteHistory(self._project_dir)
         self._history = history if history.path.is_file() else None
         self._manifest = ArtifactManifest(self._adapter)
+        self._all_sheets_preloaded = False
+
+    def batch_inspect(self) -> AbstractContextManager[None]:
+        return self._adapter.batch_inspect()
+
+    def _preload_all_project_sheets(self) -> None:
+        if self._all_sheets_preloaded or self._history is None:
+            return
+        self._all_sheets_preloaded = True
+        keys: set[tuple[str, str]] = set()
+        for spec in ASSET_SPECS.values():
+            bucket = self._project.get(spec.bucket_key)
+            if not isinstance(bucket, Mapping):
+                continue
+            for raw_name, raw_entry in bucket.items():
+                if not isinstance(raw_name, str) or not isinstance(raw_entry, Mapping):
+                    continue
+                name = asset_name_comparison_key(raw_name)
+                if not name:
+                    continue
+                if isinstance(raw_entry.get(spec.sheet_field), str) and raw_entry.get(spec.sheet_field):
+                    keys.add((spec.bucket_key, name))
+                if spec.supports_derivatives:
+                    table = raw_entry.get(DERIVATIVES_FIELD)
+                    if isinstance(table, Mapping):
+                        for raw_deriv, deriv_entry in table.items():
+                            if not isinstance(raw_deriv, str) or not isinstance(deriv_entry, Mapping):
+                                continue
+                            deriv_name = asset_name_comparison_key(raw_deriv)
+                            if (
+                                deriv_name
+                                and isinstance(deriv_entry.get(spec.sheet_field), str)
+                                and deriv_entry.get(spec.sheet_field)
+                            ):
+                                keys.add((CHARACTER_DERIVATIVE_RESOURCE_TYPE, derivative_artifact_id(name, deriv_name)))
+        if keys:
+            self.preload_sheet_history(keys)
 
     def preload_sheet_history(self, keys: set[tuple[str, str]]) -> None:
         if self._history is not None and keys:
@@ -181,87 +211,22 @@ class ArtifactCurrencyResolver:
     def script_snapshot(self, path: str) -> ArtifactObservation:
         snapshot = self._runtime.script_snapshot
         if snapshot is None or snapshot.artifact_path != path:
-            snapshot = self._fallback_script
-            if snapshot is None or snapshot.artifact_path != path:
-                snapshot = self._adapter.inspect_artifact_snapshot(path)
+            snapshot = self._adapter.inspect_artifact_snapshot(path)
             self._runtime.script_snapshot = snapshot
         return snapshot
-
-    def retain_fallback_script(self, path: str | None) -> None:
-        """Keep just the auto-selection fallback while the ledger scan advances."""
-        current = self._runtime.script_snapshot
-        self._fallback_script = current if current is not None and current.artifact_path == path else None
 
     def _registered_script(self, key: ArtifactKey, path: str) -> bool:
         entry = self.manifest_snapshot.entries.get(key)
         return key.kind.value == "episode-script" and entry is not None and entry.artifact_path == path
 
-    def compare_availability(self, key: ArtifactKey, *, artifact_path: str) -> ArtifactComparison:
-        observation = (
-            self.script_snapshot(artifact_path)
-            if self._registered_script(key, artifact_path)
-            else self._adapter.inspect_artifact(artifact_path)
-        )
-        entries = self.manifest_snapshot.entries
-        admission = self._manifest.compare_observed_entry(key, observation=observation, expected=None, entries=entries)
-        if admission.status in {ArtifactStatus.MISSING, ArtifactStatus.BLOCKED}:
-            return admission
-        episode = int(key.components[0])
-        binding = self._runtime.episode_bindings(self._project).get(episode)
-        if binding is None:
-            return admission
-        inputs = self._availability_inputs
-        if inputs is None or inputs.episode != episode:
-            source = self.script_snapshot(binding.script_file)
-            if source.blocker is not None:
-                raise ArtifactManifestError(source.blocker.detail)
-            if source.content_bytes is None:
-                return admission
-            inputs = self._availability_inputs = EpisodeScriptInputs.parse(
-                self._project_dir, binding, source.content_bytes
-            )
-        if key.kind.value == "episode-video" and self._video_reads_registered_content(key, artifact_path, inputs):
-            observed, _ = inspect_registered_media(
-                self._adapter, self.manifest_snapshot, key, artifact_path, observation
-            )
-            return self._manifest.compare_observed_entry(key, observation=observed, expected=None, entries=entries)
-        return admission
-
-    def _video_reads_registered_content(self, key: ArtifactKey, path: str, inputs: EpisodeScriptInputs) -> bool:
-        resource_id = str(key.components[1])
-        video = inputs.video_input(resource_id, record_gaps=self._record_gaps)
-        if video is None:
-            return False
-        resource_type, formal = video
-        if formal != resource_relative_path(resource_type, resource_id):
-            return False
-        history = self._runtime.selected_history(
-            self._project_dir, self._adapter, self._history, [(resource_type, resource_id)]
-        )
-        resource = history.get(resource_type, {}).get(resource_id, {})
-        record = selected_media_record(resource)
-        if record is None:
-            return False
-        if is_uploaded_video_version(resource_type, record):
-            return formal == path and selected_manual_upload_snapshot(resource, resource_type) is not None
-        try:
-            target = parse_typed_media_version_target(resource_type, record)
-        except TypeError, ValueError:
-            return False
-        return (
-            target.episode == key.components[0]
-            and normalize_script_binding(target.script_file) == inputs.script_file
-            and formal == path
-            and VersionManager.is_managed_snapshot_path(resource_type, record.get("file"))
-        )
-
     def release_episode(self) -> None:
         self._active = None
+        self._runtime.clear_episode_history()
 
     def _planner_for(self, key: ArtifactKey) -> TargetStatePlanner:
-        self._availability_inputs = None
         scope = episode_scope_for_key(key)
         if scope is None:
+            self._preload_all_project_sheets()
             if self._root is None:
                 self._root = TargetStatePlanner(
                     self._project_dir,
@@ -270,6 +235,7 @@ class ArtifactCurrencyResolver:
                     runtime=self._runtime,
                     manifest_snapshot=self.manifest_snapshot,
                     shared_observations={},
+                    adapter=self._adapter,
                 )
             return self._root
         if self._active is None or self._active.episode_scope != scope:
@@ -282,6 +248,7 @@ class ArtifactCurrencyResolver:
                 runtime=self._runtime,
                 manifest_snapshot=self.manifest_snapshot,
                 shared_observations={},
+                adapter=self._adapter,
             )
         return self._active
 

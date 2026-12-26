@@ -11,6 +11,7 @@
 SSE 由前端以 fetch 带 header 消费，与普通受保护端点走同一依赖（见 ADR 0028）。
 """
 
+import asyncio
 import contextlib
 import hashlib
 import logging
@@ -388,32 +389,28 @@ async def verify_api_key(token: str) -> dict | None:
     if expires_at:
         from datetime import datetime
 
-        try:
-            exp_dt = expires_at
-            if exp_dt.tzinfo is None:
-                exp_dt = exp_dt.replace(tzinfo=UTC)
-            if datetime.now(UTC) >= exp_dt:
-                _set_api_key_cache(key_hash, None)
-                return None
-            remaining_secs = (exp_dt - datetime.now(UTC)).total_seconds()
-            expires_at_monotonic = time.monotonic() + remaining_secs
-        except ValueError, TypeError:
-            logger.warning("API Key expires_at 值格式无法解析，忽略过期检查: %r", expires_at)
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=UTC)
+        now = datetime.now(UTC)
+        if now >= expires_at:
+            _set_api_key_cache(key_hash, None)
+            return None
+        expires_at_monotonic = time.monotonic() + (expires_at - now).total_seconds()
 
     payload = {"sub": f"apikey:{row['name']}", "via": "apikey"}
     _set_api_key_cache(key_hash, payload, expires_at_ts=expires_at_monotonic)
 
-    import asyncio
-
-    async def _touch():
+    async def _touch() -> None:
         try:
             async with async_session_factory() as s, s.begin():
                 await ApiKeyRepository(s).touch_last_used(key_hash)
         except Exception:
             logger.exception("更新 API Key last_used_at 失败（非致命）")
 
-    _touch_task = asyncio.create_task(_touch())
-    _touch_task.add_done_callback(lambda _: None)
+    pending = get_auth_runtime().pending_key_touches
+    task = asyncio.create_task(_touch())
+    pending.add(task)
+    task.add_done_callback(pending.discard)
 
     return payload
 
@@ -498,6 +495,7 @@ class AuthRuntimeState:
         self._lock = threading.RLock()
         self._token_secrets_by_path: dict[Path, str] = {}
         self._password_hash_cache: tuple[str, str] | None = None
+        self.pending_key_touches: set[asyncio.Task[None]] = set()
         self._api_key_cache: OrderedDict[str, tuple[dict | None, float]] = OrderedDict()
 
     def token_secret(self) -> str:

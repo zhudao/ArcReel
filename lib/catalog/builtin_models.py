@@ -6,7 +6,7 @@
 （``server.routers.providers.provider_models.reload_user_added_models``）。
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -106,11 +106,6 @@ async def recommended_builtin_model(session: AsyncSession, provider_id: str, med
     return model_id if row is None or row.enabled else None
 
 
-def disabled_without_state(provider_id: str) -> frozenset[str]:
-    """没有任何状态行时不作候选的模型键：条目已下线的模型。"""
-    return frozenset(view.model_id for view in catalog.provider_models(provider_id) if not _enabled(view, None))
-
-
 async def disabled_builtin_models(session: AsyncSession) -> dict[str, frozenset[str]]:
     """每个内置供应商不作候选的模型键：停用的，加上已下线的（用户手动启用过也算）。
 
@@ -142,7 +137,7 @@ async def set_builtin_model_enabled(
     """启用或停用一个供应商模型，立即生效。"""
     item = _find_item(await list_builtin_models(session, provider_id), model_id)
     await BuiltinProviderModelRepository(session).set_enabled(provider_id, model_id, enabled)
-    return BuiltinModelItem(item.view, enabled)
+    return replace(item, enabled=enabled)
 
 
 def _media_types_of(views: list[catalog.ProviderModelView]) -> set[str]:

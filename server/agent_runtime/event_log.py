@@ -10,7 +10,6 @@ import asyncio
 import logging
 import random
 import re
-from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -271,6 +270,27 @@ class SdkMessageNormalizer:
         self._pending_skills: dict[str | None, list[dict[str, Any]]] = {}
         self.question_tool_use_ids: set[str] = set()
         self._pending_turn_failures: dict[str | None, dict[str, Any]] = {}
+
+    def flush_pending_failures(
+        self,
+        *,
+        project_name: str | None = None,
+        session_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        if not self._capture_failures or not self._pending_turn_failures:
+            self._pending_turn_failures.clear()
+            return []
+        pending = list(self._pending_turn_failures.values())
+        self._pending_turn_failures.clear()
+        return [
+            _build_turn_failure_entry(
+                assistant_message=assistant,
+                result_message={},
+                project_name=project_name,
+                session_id=session_id,
+            )
+            for assistant in pending
+        ]
 
     def normalize(
         self,
@@ -899,11 +919,9 @@ class EventLogService:
     async def list_entries(
         self,
         session_id: str,
-        project_cwd: Path | str | None = None,
         *,
         after_seq: int = -1,
     ) -> list[dict[str, Any]]:
-        _ = project_cwd
         return await self._store.list_after(session_id, after_seq)
 
     async def resolve_prefix_anchor(self, session_id: str, prefix: list[dict[str, Any]]) -> str | None:
@@ -944,8 +962,6 @@ class EventLogService:
         self,
         session_id: str,
         entry_uuid: str,
-        project_cwd: Path | str | None = None,
     ) -> str | None:
         """把事件日志里的用户条目 uuid 解析为引擎线程内的锚点 uuid。"""
-        _ = project_cwd
         return await self._store.find_user_message_link(session_id, entry_uuid)

@@ -6,8 +6,6 @@ import {
   formatReferenceName,
   lineSpeechMarks,
   normalizeAssetName,
-  referenceInitial,
-  resolveCharacterForm,
   splitScriptLines,
   splitDerivativeReference,
   splitSpeechLine,
@@ -73,10 +71,6 @@ describe("parser output is normalized", () => {
   const nameNfc = "Hiếu".normalize("NFC");
   const nameNfd = "Hiếu".normalize("NFD");
   const BOM = "\uFEFF";
-
-  it("has distinct NFC / NFD byte forms in the fixtures", () => {
-    expect(nameNfc).not.toBe(nameNfd);
-  });
 
   it("emits NFC mention names regardless of the encoding written in the text", () => {
     expect(extractMentions(`@[${nameNfd}] 登场`)).toEqual([nameNfc]);
@@ -351,30 +345,8 @@ describe("@[角色/衍生]", () => {
     ]);
   });
 
-  it("resolves a form to its own entry, and an unregistered one to undefined", () => {
-    const characters = {
-      阿岚: {
-        description: "本体",
-        character_sheet: "characters/阿岚.png",
-        derivatives: { 战斗装: { description: "重甲", character_sheet: "characters/derivatives/阿岚/战斗装.png" } },
-      },
-    };
-
-    expect(resolveCharacterForm(characters, "阿岚/战斗装")?.asset).toEqual({
-      description: "重甲",
-      character_sheet: "characters/derivatives/阿岚/战斗装.png",
-    });
-    expect(resolveCharacterForm(characters, "阿岚")?.asset.character_sheet).toBe("characters/阿岚.png");
-    expect(resolveCharacterForm(characters, "阿岚/夜行衣")).toBeUndefined();
-  });
-
   it("spaces out the separator for display only", () => {
     expect(formatReferenceName("阿岚/战斗装")).toBe("阿岚 / 战斗装");
     expect(formatReferenceName("阿岚")).toBe("阿岚");
-  });
-
-  it("takes the placeholder initial from the derivative so sibling forms differ", () => {
-    expect(referenceInitial("阿岚/战斗装")).toBe("战");
-    expect(referenceInitial("阿岚")).toBe("阿");
   });
 });

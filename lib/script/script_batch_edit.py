@@ -415,15 +415,18 @@ class ScriptBatchEditor:
                         change.writing_base = 0
                     for index, requested in enumerate(command.operations):
                         if isinstance(requested, HistoryOperation):
-                            apply_history(
-                                store,
-                                history,
-                                candidate,
-                                change,
-                                action=requested.op,
-                                number=requested.revision,
-                                base=base_revision,
-                            )
+                            try:
+                                apply_history(
+                                    store,
+                                    history,
+                                    candidate,
+                                    change,
+                                    action=requested.op,
+                                    number=requested.revision,
+                                    base=base_revision,
+                                )
+                            except FileNotFoundError as exc:
+                                raise HistoryConflict from exc
                             if requested.op != "restore" and not change.changed_ids:
                                 raise _AbortEdit(
                                     self._failure(
@@ -586,7 +589,6 @@ class ScriptBatchEditor:
                     }
                     commit_manifest = self._prepare_manifest_commit(
                         project_dir=project_dir,
-                        project=project,
                         script=candidate,
                         script_file=resolved_script,
                         resource_ids=frozenset(final_ids),
@@ -677,7 +679,6 @@ class ScriptBatchEditor:
         self,
         *,
         project_dir: Path,
-        project: dict[str, Any],
         script: dict[str, Any],
         script_file: str,
         resource_ids: frozenset[str],

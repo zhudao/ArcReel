@@ -26,6 +26,7 @@ import { isAbortError } from "@/utils/async";
 import { getProjectDisplayName } from "@/utils/projects/project-display";
 import { lazyNamed } from "@/utils/lazy-component";
 import { LazyBoundary } from "@/components/shared/LazyBoundary";
+import { SettingsNextStep } from "@/onboarding/SettingsNextStep";
 import { FileRowsSkeleton } from "../shared/StudioSkeleton";
 import { AboutSettingsView } from "./AboutSettingsView";
 import { AgentSettingsView } from "./AgentSettingsView";
@@ -107,6 +108,8 @@ export function SystemSettingsLayout() {
                 )}
                 <Link
                   href={settingsSectionPath(def.section)}
+                  onPointerEnter={id === "usage" ? UsageSettingsView.preload : undefined}
+                  onFocus={id === "usage" ? UsageSettingsView.preload : undefined}
                   onClick={active ? (event) => event.preventDefault() : undefined}
                   replace
                   aria-current={active ? "page" : undefined}
@@ -142,6 +145,7 @@ export function SystemSettingsLayout() {
         </ul>
       </nav>
       <div className="surface-island flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        {(page === "providers" || page === "agent") && <SettingsNextStep page={page} />}
         <SettingsPageContent key={page} page={page} section={section} />
       </div>
     </div>

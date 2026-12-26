@@ -15,6 +15,7 @@ from lib.generation.generation_worker import WorkerStoppingError
 from lib.infra.api_errors import ApiError, BadRequestError, ConflictError, NotFoundError, ServiceUnavailableError
 from lib.project.project_manager import get_project_manager
 from server.http.auth import EMBEDDED_AGENT_SUB, CurrentUser, CurrentUserInfo
+from server.http.conditional_json import json_etag_response
 from server.http.i18n import DisplayNamesCatalog, Translator
 from server.services.project.episode_item_refs import with_episode_item_refs
 from server.services.tasks.task_localization import localize_task
@@ -27,10 +28,6 @@ TASK_LOOKUP_LIMIT = 200
 class TaskLookupRequest(BaseModel):
     task_ids: list[str]
     project_name: str | None = None
-
-
-def get_task_queue():
-    return get_generation_queue()
 
 
 async def _with_resource_refs(tasks: list[dict[str, Any]], translate: Callable[..., str]) -> list[dict[str, Any]]:
@@ -49,18 +46,19 @@ async def _with_resource_refs(tasks: list[dict[str, Any]], translate: Callable[.
 
 
 @router.get("/tasks/stats")
-async def get_task_stats(user: CurrentUser, project_name: str | None = None):
-    queue = get_task_queue()
+async def get_task_stats(request: Request, user: CurrentUser, project_name: str | None = None):
+    queue = get_generation_queue()
     stats = await queue.get_task_stats(
         project_name=project_name,
         user_id=user.id,
         scope_kind="project" if user.sub == EMBEDDED_AGENT_SUB else None,
     )
-    return {"stats": stats}
+    return json_etag_response(request, {"stats": stats})
 
 
 @router.get("/tasks")
 async def list_tasks(
+    request: Request,
     user: CurrentUser,
     _t: Translator,
     names: DisplayNamesCatalog,
@@ -77,7 +75,7 @@ async def list_tasks(
         if scope == "global":
             raise ApiError("creator_only_operation", status_code=403)
         scope = "project"
-    queue = get_task_queue()
+    queue = get_generation_queue()
     result = await queue.list_tasks(
         scope_kind=scope,
         user_id=user.id,
@@ -92,12 +90,13 @@ async def list_tasks(
     result["items"] = await _with_resource_refs(
         [localize_task(task, _t, names) for task in result.get("items", [])], _t
     )
-    return result
+    return json_etag_response(request, result)
 
 
 @router.get("/projects/{project_name}/tasks")
 async def list_project_tasks(
     project_name: str,
+    request: Request,
     _t: Translator,
     names: DisplayNamesCatalog,
     status: str | None = None,
@@ -107,7 +106,7 @@ async def list_project_tasks(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=500),
 ):
-    queue = get_task_queue()
+    queue = get_generation_queue()
     result = await queue.list_tasks(
         project_name=project_name,
         status=status,
@@ -120,7 +119,7 @@ async def list_project_tasks(
     result["items"] = await _with_resource_refs(
         [localize_task(task, _t, names) for task in result.get("items", [])], _t
     )
-    return result
+    return json_etag_response(request, result)
 
 
 @router.get("/tasks/active")
@@ -128,14 +127,17 @@ async def get_active_tasks(
     request: Request, user: CurrentUser, _t: Translator, names: DisplayNamesCatalog, project_name: str | None = None
 ):
     worker = getattr(request.app.state, "generation_worker", None)
-    queue = worker.queue if worker is not None else get_task_queue()
+    queue = worker.queue if worker is not None else get_generation_queue()
     items, truncated = await queue.get_active_snapshot(project_name=project_name, user_id=user.id)
     if user.sub == EMBEDDED_AGENT_SUB:
         items = [row for row in items if row.get("scope_kind") != "global"]
-    return {
-        "items": await _with_resource_refs([localize_task(item, _t, names) for item in items], _t),
-        "truncated": truncated,
-    }
+    return json_etag_response(
+        request,
+        {
+            "items": await _with_resource_refs([localize_task(item, _t, names) for item in items], _t),
+            "truncated": truncated,
+        },
+    )
 
 
 @router.get("/projects/{project_name}/tasks/active")
@@ -150,7 +152,7 @@ async def lookup_tasks(body: TaskLookupRequest, user: CurrentUser, _t: Translato
     task_ids = list(dict.fromkeys(body.task_ids))
     if len(task_ids) > TASK_LOOKUP_LIMIT:
         raise BadRequestError("task_lookup_too_many_ids", limit=TASK_LOOKUP_LIMIT)
-    tasks_by_id = await get_task_queue().get_tasks_by_id(task_ids, project_name=body.project_name)
+    tasks_by_id = await get_generation_queue().get_tasks_by_id(task_ids, project_name=body.project_name)
     tasks_by_id = {
         k: t
         for k, t in tasks_by_id.items()
@@ -164,7 +166,7 @@ async def lookup_tasks(body: TaskLookupRequest, user: CurrentUser, _t: Translato
 
 
 async def _check_global_owner(task_id: str, user: CurrentUserInfo) -> None:
-    task = await get_task_queue().get_task(task_id)
+    task = await get_generation_queue().get_task(task_id)
     if task and task.get("scope_kind") == "global":
         if user.sub == EMBEDDED_AGENT_SUB:
             raise ApiError("creator_only_operation", status_code=403)
@@ -174,7 +176,7 @@ async def _check_global_owner(task_id: str, user: CurrentUserInfo) -> None:
 
 @router.get("/tasks/{task_id}/cancel-preview")
 async def cancel_preview(task_id: str, user: CurrentUser, _t: Translator, names: DisplayNamesCatalog):
-    queue = get_task_queue()
+    queue = get_generation_queue()
     await _check_global_owner(task_id, user)
     try:
         preview = await queue.get_cancel_preview(task_id)
@@ -190,7 +192,7 @@ async def cancel_preview(task_id: str, user: CurrentUser, _t: Translator, names:
 
 @router.post("/tasks/{task_id}/cancel")
 async def cancel_task(task_id: str, user: CurrentUser, _t: Translator, names: DisplayNamesCatalog):
-    queue = get_task_queue()
+    queue = get_generation_queue()
     await _check_global_owner(task_id, user)
     try:
         result = await queue.cancel_task(task_id)
@@ -223,14 +225,14 @@ async def retry_artifact_download(
 
 @router.get("/projects/{project_name}/tasks/cancel-all-preview")
 async def cancel_all_preview(project_name: str):
-    queue = get_task_queue()
+    queue = get_generation_queue()
     queued_count = await queue.get_cancel_all_preview(project_name)
     return {"queued_count": queued_count}
 
 
 @router.post("/projects/{project_name}/tasks/cancel-all")
 async def cancel_all_queued(project_name: str):
-    queue = get_task_queue()
+    queue = get_generation_queue()
     return await queue.cancel_all_queued(project_name)
 
 
@@ -241,7 +243,7 @@ async def get_task(
     _t: Translator,
     names: DisplayNamesCatalog,
 ):
-    queue = get_task_queue()
+    queue = get_generation_queue()
     task = await queue.get_task(task_id)
     if not task:
         raise NotFoundError("task_not_found", id=task_id)

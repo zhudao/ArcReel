@@ -178,20 +178,6 @@ def test_defaults_and_capabilities(backend):
         GeminiTextBackend()
 
 
-def _keys_anywhere(node: object, names: set[str]) -> list[str]:
-    """递归收集 dict 中任何层级出现的指定 key（含属性名位置，用于断言「完全不含」）。"""
-    found: list[str] = []
-    if isinstance(node, dict):
-        for k, v in node.items():
-            if k in names:
-                found.append(k)
-            found.extend(_keys_anywhere(v, names))
-    elif isinstance(node, list):
-        for item in node:
-            found.extend(_keys_anywhere(item, names))
-    return found
-
-
 async def test_error_in_accepted_stream_does_not_replay(channel):
     backend, layer = channel
     with capture_http() as router, bounded_poll_clock(step=1):
@@ -348,6 +334,6 @@ def test_vertex_credentials_error_preserves_i18n_key_in_model_test():
     from lib.video_runtime.model_test import classify_model_test_exception
 
     exc = VertexCredentialsError("vertex_json_missing_project_id", "raw chinese fallback")
-    code, msg = classify_model_test_exception(exc, media_type="text", _t=lambda key, **_kw: f"t:{key}")
+    code, msg = classify_model_test_exception(exc, _t=lambda key, **_kw: f"t:{key}")
     assert code == "invalid_config"
     assert msg == "t:vertex_json_missing_project_id"

@@ -10,6 +10,8 @@ import { LeaveGuardProvider, useLeaveGuard } from "@/components/shared/edit-unit
 import { useAppStore } from "@/stores/app-store";
 import { useAssistantStore } from "@/stores/assistant-store";
 import { useAuthStore } from "@/stores/auth-store";
+import { useConfigStatusStore } from "@/stores/config-status-store";
+import { markFreshProject } from "@/onboarding/fresh-project";
 import { useProjectsStore } from "@/stores/projects-store";
 import { defaultTaskStats } from "@/stores/tasks-store";
 import { createDeferred } from "@/test/deferred";
@@ -513,6 +515,52 @@ it("从历史设定图带参进入项目素材库，保留失效模型并返回�
   expect(decodeURIComponent(router.history.at(-1)!)).toContain("/live/assets?asset=character:Alice");
 });
 
+it("会话标题支持键盘编辑，取消和空值保留原名，保存后侧栏同步", async () => {
+  const session = { id: "s1", project_name: "live", title: "拟稿", status: "idle" as const, created_at: "", updated_at: "" };
+  vi.mocked(API.listAssistantSessions).mockResolvedValue({ sessions: [session] });
+  vi.spyOn(API, "getAssistantSession").mockResolvedValue({ session });
+  const rename = vi.spyOn(API, "updateAssistantSessionTitle").mockResolvedValue({ session_id: "s1", title: "初雪 片段" });
+  await openWorkbench("live");
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "拟稿 · 空闲" })); });
+  const heading = screen.getByRole("heading", { name: "拟稿" });
+  expect(heading).toHaveFocus();
+  expect(heading.previousElementSibling).toHaveAttribute("aria-hidden", "true");
+  const edit = (value: string) => {
+    fireEvent.click(screen.getByRole("button", { name: "编辑会话标题" }));
+    const input = screen.getByRole("textbox", { name: "编辑会话标题" });
+    expect(input).toHaveFocus();
+    fireEvent.change(input, { target: { value } });
+    return input;
+  };
+  fireEvent.keyDown(edit("取消"), { key: "Escape" });
+  const empty = edit("   ");
+  await act(async () => { empty.blur(); });
+  expect(heading).toHaveTextContent("拟稿");
+  const input = edit(" 初雪  片段 ");
+  fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+  expect(rename).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });
+  expect(rename).toHaveBeenCalledExactlyOnceWith("live", "s1", "初雪  片段");
+  expect(heading).toHaveAccessibleName("初雪 片段");
+  expect(screen.getByRole("button", { name: "初雪 片段 · 空闲" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "编辑会话标题" })).toHaveFocus();
+
+  fireEvent.click(screen.getByRole("button", { name: "编辑会话标题" }));
+  const untouched = screen.getByRole("textbox", { name: "编辑会话标题" });
+  act(() => { useAssistantStore.getState().applySessionTitle("s1", "自动更新名"); });
+  await act(async () => { untouched.blur(); });
+  expect(rename).toHaveBeenCalledOnce();
+  expect(heading).toHaveAccessibleName("自动更新名");
+
+  rename.mockRejectedValueOnce(new Error("offline"));
+  const retry = edit("保留草稿");
+  const other = screen.getByRole("link", { name: "返回所有项目" });
+  await act(async () => { other.focus(); retry.blur(); });
+  expect(useAppStore.getState().toast).toMatchObject({ tone: "error", text: "更新会话标题失败：offline" });
+  expect(screen.getByRole("textbox", { name: "编辑会话标题" })).toHaveValue("保留草稿");
+  expect(other).toHaveFocus();
+});
+
 it("侧栏与标题栏区分等待、运行和上次错误，空闲时收起标题状态", async () => {
   const session = { id: "s1", project_name: "live", title: "拟稿", status: "idle" as const, created_at: "", updated_at: "" };
   vi.mocked(API.listAssistantSessions).mockResolvedValue({ sessions: [session] });
@@ -539,4 +587,21 @@ it("侧栏与标题栏区分等待、运行和上次错误，空闲时收起标�
   expect(row).toHaveAttribute("data-session-state", "error");
   act(() => agent.updateSessionMeta({ ...session, activity: "idle", last_outcome: "completed" }));
   expect(header.queryByRole("status")).not.toBeInTheDocument();
+});
+
+it("从新建弹窗进入的空项目在 Agent 可用时自动打开一次 Agent 面板，示例或普通进入不打开", async () => {
+  useConfigStatusStore.setState({ initialized: true, isEmbeddedAgentConfigured: true });
+  vi.spyOn(API, "listAssistantSkills").mockResolvedValue({ skills: [] });
+  vi.spyOn(API, "getWorkspace").mockResolvedValue(makeWorkspaceResponse({
+    title: "新作", content_mode: "drama", style: "", characters: {},
+    episodes: [{ episode: 1, title: "第 1 集", script_file: "scripts/episode_1.json", item_count: 0 }],
+  }));
+  markFreshProject("fresh");
+  const fresh = await openWorkbench("fresh/episodes/1/script");
+  await vi.waitFor(() => expect(fresh.history.at(-1)).toContain("session=new"));
+  cleanup();
+
+  const plain = await openWorkbench("fresh/episodes/1/script");
+  await act(async () => {});
+  expect(plain.history.at(-1)).not.toContain("session=");
 });

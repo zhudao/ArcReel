@@ -14,12 +14,55 @@ from lib.artifacts.version_manager import VersionManager
 from lib.infra.project_write_journal import track_write
 from lib.project import project_trash
 from lib.project.project_manager import ProjectManager
-from tests.fakes import intercept_sqlite_connect
-from tests.version_history_contract_cases import VersionHistoryContractCases
 
 
-class TestSqliteHistory(VersionHistoryContractCases):
-    sqlite = True
+class TestSqliteHistory:
+    @pytest.mark.parametrize(
+        ("kind", "key"), [("character_derivatives", "Hero/Armor"), ("characters", "Café"), ("characters", "Cafe\u0301")]
+    )
+    def test_version_allocation_before(self, tmp_path, kind, key):
+        pm = ProjectManager(tmp_path)
+        pm.create_project("demo")
+        path = pm.get_project_path("demo")
+        manager = VersionManager(path)
+        manager.enable_sqlite_history()
+        assert manager.get_versions(kind, key) == {"versions": [], "current_version": 0}
+        current = path / "current.png"
+        current.write_bytes(b"image")
+        assert manager.add_version(kind, key, "one", current) == 1
+        assert manager.add_version(kind, key, "two", current) == 2
+        manager.restore_version(kind, key, 1, current)
+        second = manager.get_versions(kind, key)["versions"][1]
+        assert key in second["file"]
+        manager.delete_history_version(second["file"])
+        assert manager.add_version(kind, key, "replacement", current) == 2
+
+    def test_legacy_missing_selection(self, tmp_path):
+        manager = VersionManager(tmp_path)
+        manager.enable_sqlite_history({"characters": {"Hero": {"versions": []}}})
+        assert manager.get_versions("characters", "Hero") == {"versions": [], "current_version": 0}
+
+    def test_append_with_legacy_missing_pointer(self, tmp_path):
+        manager = VersionManager(tmp_path)
+        history = {
+            "characters": {"Hero": {"versions": [{"version": 7, "file": "versions/characters/Hero_v7_old.png"}]}}
+        }
+        manager.enable_sqlite_history(history)
+        current = tmp_path / "current.png"
+        current.write_bytes(b"image")
+        assert manager.add_version("characters", "Hero", "", current) == 8
+        assert manager.get_current_version("characters", "Hero") == 8
+
+    def test_unicode_resource_ids_remain_distinct(self, tmp_path):
+        manager = VersionManager(tmp_path)
+        manager.enable_sqlite_history()
+        current = tmp_path / "current.png"
+        current.write_bytes(b"image")
+        for name in ("Café", "Cafe\u0301"):
+            assert manager.add_version("characters", name, "", current) == 1
+        assert manager.add_version("characters", "Café", "", current) == 2
+        assert manager.get_current_version("characters", "Cafe\u0301") == 1
+        assert not manager.versions_file.exists()
 
 
 @pytest.fixture
@@ -32,7 +75,7 @@ def disable_build_close_checkpoint(monkeypatch):
             db.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
         return db
 
-    intercept_sqlite_connect(monkeypatch, open_database)
+    monkeypatch.setattr(sqlite3, "connect", open_database)
 
 
 def test_published_main_file_contains_complete_history(tmp_path, disable_build_close_checkpoint):
@@ -310,3 +353,81 @@ def test_manual_choice_invalidates_all_unfinished_candidates(tmp_path):
     assert current.read_bytes() == b"first-1"
     assert manager.get_current_version("videos", "E1S01") == 1
     assert commit("fourth", 2, utc_now().isoformat()).selected
+
+
+@pytest.mark.parametrize("filename", [".arcreel_artifacts.json", ".artifact_manifest.lock"])
+def test_media_locator_cannot_replace_manifest_metadata(tmp_path, filename):
+    with pytest.raises(ValueError, match="reserved path"):
+        SQLiteHistory(tmp_path).validate_unversioned_media_path(filename)
+
+
+def test_failed_journal_lock_does_not_clean_up_another_writer(tmp_path):
+    from lib.infra.project_write_journal import ProjectJournal, project_operation, track_write
+
+    VersionManager(tmp_path).enable_sqlite_history()
+    owner = ProjectJournal(tmp_path)
+
+    def competing_write():
+        with project_operation(tmp_path):
+            owner.begin()
+            track_write(tmp_path / "project.json")
+
+    try:
+        with pytest.raises(FileExistsError):
+            competing_write()
+        assert owner.stage.is_dir()
+    finally:
+        owner.settle(False)
+
+
+def test_restore_next_to_remote_only_file_recreates_directory(tmp_path):
+    from lib.artifacts.formal_write import project_metadata_lock
+    from lib.material.storage import ObjectLocator
+    from lib.project.project_trash import land_files
+
+    VersionManager(tmp_path).enable_sqlite_history()
+    history = SQLiteHistory(tmp_path)
+    path = "characters/refs/Alice.png"
+    stored = tmp_path / "deleted.png"
+    stored.write_bytes(b"old")
+    with project_metadata_lock(tmp_path):
+        history.put_media_locator(path, digest="a" * 64, extension=".png", stored=ObjectLocator(1, "bucket", "new"))
+        [restored] = land_files(tmp_path, [(stored, path)], {}, then=lambda: None)
+    assert restored.path == "characters/refs/Alice (1).png"
+    assert (tmp_path / restored.path).read_bytes() == b"old"
+    assert history.get_media_locator(path) is not None
+
+
+@pytest.mark.parametrize(("remote_conflict", "keep_sibling"), [(False, False), (True, False), (True, True)])
+def test_failed_restore_removes_only_new_empty_directories(tmp_path, remote_conflict, keep_sibling):
+    from lib.artifacts.formal_write import project_metadata_lock
+    from lib.material.storage import ObjectLocator
+    from lib.project.project_trash import land_files
+
+    VersionManager(tmp_path).enable_sqlite_history()
+    existing = tmp_path / "characters"
+    existing.mkdir(exist_ok=True)
+    stored = tmp_path / "deleted.png"
+    stored.write_bytes(b"old")
+    path = "characters/refs/portraits/Alice.png"
+    sibling = existing / "refs/keep.png"
+
+    def fail_commit():
+        if keep_sibling:
+            sibling.write_bytes(b"keep")
+        raise RuntimeError("commit failed")
+
+    with project_metadata_lock(tmp_path):
+        if remote_conflict:
+            SQLiteHistory(tmp_path).put_media_locator(
+                path, digest="a" * 64, extension=".png", stored=ObjectLocator(1, "bucket", "new")
+            )
+        with pytest.raises(RuntimeError, match="commit failed"):
+            land_files(tmp_path, [(stored, path)], {}, then=fail_commit)
+    assert stored.read_bytes() == b"old"
+    assert existing.is_dir()
+    if keep_sibling:
+        assert sibling.read_bytes() == b"keep"
+        assert not (existing / "refs/portraits").exists()
+    else:
+        assert not (existing / "refs").exists()

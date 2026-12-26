@@ -256,20 +256,7 @@ async def test_permission_modes_follow_process_identity(monkeypatch, tmp_path, u
         await handle.close()
 
 
-_UNATTENDED_TOOL_CASES = [
-    ("mcp__arcreel__inspect_media", True),
-    ("mcp__arcreel__get_project_context", True),
-    ("mcp__arcreel__generate_assets", False),
-    ("Bash", False),
-    ("Write", False),
-    ("mcp__thirdparty__search", False),
-    ("mcp__arcreel__x__inspect_media", False),
-    ("mcp__arcreel___inspect_media", False),
-    ("mcp__arcreel__", False),
-]
-
-
-async def _can_use_tool_behaviors(monkeypatch, tmp_path, *, role, permission_mode, tool_names=None) -> dict[str, str]:
+async def _can_use_tool_behaviors(monkeypatch, tmp_path, *, role, permission_mode, tool_names) -> dict[str, str]:
     async def spawn(*args, **kwargs):
         return proc
 
@@ -288,8 +275,7 @@ async def _can_use_tool_behaviors(monkeypatch, tmp_path, *, role, permission_mod
     behaviors: dict[str, str] = {}
     try:
         await handle.start()
-        names = tool_names if tool_names is not None else [name for name, _ in _UNATTENDED_TOOL_CASES]
-        for index, tool_name in enumerate(names):
+        for index, tool_name in enumerate(tool_names):
             proc.response_written.clear()
             proc.emit(
                 type="control_request",
@@ -429,7 +415,13 @@ async def test_overlong_stderr_line_and_done_failed_task_drain_cleanly(tmp_path)
 
 
 async def test_close_with_interrupt_value_error_still_shuts_down_subprocess(monkeypatch, tmp_path):
-    proc = WaitingProcess()
+    class GracePeriodExpired(WaitingProcess):
+        async def wait(self):
+            if not self.exited.is_set():
+                raise TimeoutError
+            return await super().wait()
+
+    proc = GracePeriodExpired()
 
     spec = EngineSessionSpec(
         session_id="s-interrupt-err",

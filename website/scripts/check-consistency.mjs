@@ -24,9 +24,14 @@ function checkDocTranslations() {
     frontmatter: "译文的非翻译元数据与源文不一致",
     anchors: "译文的章节锚点与源文不一致",
   };
-  return translationStatus(repoRoot).map(
-    ({ source, target, state }) => `${labels[state]}：${[source, target].filter(Boolean).join(" ⇄ ")}`,
-  );
+  const cwd = resolve(process.cwd());
+  const inRepo = cwd === repoRoot || cwd.startsWith(`${repoRoot}${sep}`);
+  const lockDir = inRepo ? toPosix(relative(cwd, resolve(websiteDir, "scripts"))) : "website/scripts";
+  const lockPrefix = lockDir ? `${lockDir}/` : "";
+  return translationStatus(repoRoot).map(({ source, target, state }) => {
+    const hint = state === "stale" ? `（核对译文后执行：node ${lockPrefix}translation-lock.mjs record ${source}）` : "";
+    return `${labels[state]}：${[source, target].filter(Boolean).join(" ⇄ ")}${hint}`;
+  });
 }
 
 // index.mdx 的首页卡片标题是 JSX `<h2>`，`{#id}` 语法在 JSX 里不生效，无法补锚点。这里显式登记
@@ -160,10 +165,11 @@ function checkUiJsonKeys() {
   return problems;
 }
 
+const docsOnly = process.argv.includes("--docs-only");
 const problems = [
   ...checkDocTranslations(),
   ...checkAnchors(),
-  ...checkUiJsonKeys(),
+  ...(docsOnly ? [] : checkUiJsonKeys()),
   ...untranslatedMessages(repoRoot).map((entry) => `英文站点界面消息含中文：${entry}`),
 ];
 
@@ -171,6 +177,8 @@ if (problems.length > 0) {
   console.error("一致性检查未通过：");
   for (const problem of problems) console.error(`  - ${problem}`);
   process.exitCode = 1;
+} else if (docsOnly) {
+  console.log("文档一致性检查通过：译文已同步，标题锚点齐全且唯一，英文站点界面消息不含中文。");
 } else {
   console.log("一致性检查通过：文档译文已同步，标题锚点齐全且唯一，英文站点界面文案齐全。");
 }

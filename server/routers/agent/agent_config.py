@@ -350,7 +350,6 @@ class AcpRegistryResponse(BaseModel):
 
 class AcpRegistryInstallRequest(BaseModel):
     confirmed: bool = False
-    version: str | None = None
 
 
 class AcpRegistryInstallResponse(BaseModel):
@@ -436,7 +435,6 @@ async def list_acp_registry(cli_paths: InstanceCliPaths, refresh: bool = False) 
 async def install_acp_registry_entry(
     entry_id: str,
     body: AcpRegistryInstallRequest,
-    _t: Translator,
 ) -> AcpRegistryInstallResponse:
     data_root = (await asyncio.to_thread(DataRootLayout.current)).root
     entry = await asyncio.to_thread(get_acp_registry_entry, entry_id, data_root=data_root, load_from_disk=True)
@@ -692,6 +690,8 @@ async def _provider_fields(
 
 @router.get("/agents", response_model=AgentListResponse)
 async def list_agents(registry: RegistryDep, session: AsyncSession = Depends(get_async_session)) -> AgentListResponse:
+    if not await AgentRepository(session).list_for_user():
+        return AgentListResponse(agents=[])
     return AgentListResponse(agents=[_agent_response(item) for item in await _options(session, registry)])
 
 
@@ -972,7 +972,6 @@ class StartOAuthLoginRequest(BaseModel):
     engine_kind: str = "claude_code"
     mode: Literal["browser", "remote_callback"] = "remote_callback"
     cli_path: str | None = None
-    cli_args: list[str] | None = None
     state_dir: str | None = None
 
 
@@ -1498,7 +1497,7 @@ class _MessageProbe:
             diagnosis, error = "cli_missing", safe_error_summary(exc)
         except Exception as exc:
             if isinstance(target, _ProbeTarget) and target.source.api_binding is not None:
-                diagnosis, error = classify_model_test_exception(exc, media_type="text", _t=_t)
+                diagnosis, error = classify_model_test_exception(exc, _t=_t)
             else:
                 diagnosis, error = "unknown", safe_error_summary(exc)
         self.queue.put_nowait(

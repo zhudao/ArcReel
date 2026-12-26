@@ -284,15 +284,7 @@ async def get_prompt_preview(
     try:
         if problem := await migration_gate(scope, services):
             return ToolOutcome(problem=problem)
-        handler = PROMPT_PREVIEW_HANDLERS.get(request.value.target_type)
-        if handler is None:
-            return ToolOutcome(
-                problem=ToolProblem(
-                    "unsupported_target_type",
-                    f"不支持的提示词预览目标类型: {request.value.target_type}",
-                    params={"supported_target_types": sorted(PROMPT_PREVIEW_HANDLERS)},
-                )
-            )
+        handler = PROMPT_PREVIEW_HANDLERS[request.value.target_type]
         return await handler(request.value, scope, services)
     except Exception as exc:
         return ToolOutcome(problem=ToolProblem("internal_error", f"get_prompt_preview 失败: {exc}"))
@@ -325,9 +317,9 @@ class ModelCapabilitiesRequest(BaseModel):
     @model_validator(mode="after")
     def _validate_grid_scope(self) -> Self:
         if (self.episode is None) != (self.script is None):
-            raise ValueError("episode 与 script 必须同时提供或同时省略")
+            raise ValueError("episode 与 script 必须同时提供或同时省略；仅查单集 grid 参考图统计时需要两者")
         if self.episode is not None and self.media_type not in (None, "grid"):
-            raise ValueError("episode 与 script 仅在 media_type='grid' 或省略时可用")
+            raise ValueError("查 image/video/audio 能力时请省略 episode 与 script，仅 media_type='grid' 或省略时可用")
         return self
 
 

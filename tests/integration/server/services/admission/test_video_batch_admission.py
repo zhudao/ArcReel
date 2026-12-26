@@ -1,7 +1,6 @@
 """Web 与 Agent 共用的整批准入判定适配层：分镜图生视频与参考生视频的当前状态判定。"""
 
 import asyncio
-import json
 from pathlib import Path
 from typing import Any
 
@@ -18,32 +17,19 @@ from tests.fakes import use_active_tasks_lookup, use_reference_projection
 pytestmark = pytest.mark.usefixtures("bound_db_factory")
 
 
-def _stub_state(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    active: list[dict[str, Any]] | None = None,
-) -> list[str]:
-    probes: list[str] = []
-
+def _stub_state(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _active(**_kwargs):
-        probes.append("active_tasks")
-        return list(active or [])
+        return []
 
     use_active_tasks_lookup(monkeypatch, _active)
-    return probes
 
 
-def _activated_project_with_unclaimed_sheet(tmp_path: Path) -> dict[str, Any]:
-    """已激活产物清单的项目：张三的图由补录认领；李四的图在盘上、路径已登记，但清单从未认领。"""
+def _project_with_claimed_sheet(tmp_path: Path) -> dict[str, Any]:
     (tmp_path / "characters").mkdir()
     (tmp_path / "characters" / "张三.png").write_bytes(b"image")
-    project = activate_reference_project(
+    return activate_reference_project(
         tmp_path, {"characters": {"张三": {"description": "x", "character_sheet": "characters/张三.png"}}}
     )
-    project["characters"]["李四"] = {"description": "y", "character_sheet": "characters/李四.png"}
-    (tmp_path / "characters" / "李四.png").write_bytes(b"image")
-    (tmp_path / "project.json").write_text(json.dumps(project, ensure_ascii=False), encoding="utf-8")
-    return project
 
 
 async def test_reference_admission_judges_the_whole_batch_on_one_manifest_snapshot(
@@ -56,7 +42,7 @@ async def test_reference_admission_judges_the_whole_batch_on_one_manifest_snapsh
             route="reference_video", generation_type="r2v", supported_durations=(9,), allowed_durations=(9,)
         )
     )
-    project = _activated_project_with_unclaimed_sheet(tmp_path)
+    project = _project_with_claimed_sheet(tmp_path)
     units = [
         {"unit_id": "E1U1", "text": "镜头1：@[张三] 推门", "duration_seconds": 9},
         {"unit_id": "E1U2", "text": "镜头2：@[张三] 回头", "duration_seconds": 9},
@@ -122,3 +108,49 @@ async def test_end_frame_duration_is_refused_without_changing_selected_seconds(m
     assert problem.params["duration"] == 8
     assert problem.action == GenerationAction.FIX_INPUT
     assert item["duration_seconds"] == duration
+
+
+async def test_admit_reference_video_batch_memoizes_video_price_source_per_model(
+    monkeypatch, tmp_path: Path, set_video_request_facts
+):
+    """20 个共享同一 (provider_id, model_id) 的单元预览只加载一次 VideoPriceSource。"""
+    _stub_state(monkeypatch)
+    set_video_request_facts(
+        make_video_request_facts(
+            provider_id="ark",
+            model_id="doubao-seedance-2-0-260128",
+            route="reference_video",
+            generation_type="i2v",
+            supported_durations=(5,),
+            allowed_durations=(5,),
+        )
+    )
+    project = activate_reference_project(tmp_path, {"characters": {}})
+    units = [{"unit_id": f"E1U{i:02d}", "text": f"镜头 {i} 推进", "duration_seconds": 5} for i in range(1, 21)]
+
+    load_calls = 0
+    real_load = admission_mod.load_video_price_source
+
+    async def counted_load(session, provider_id, model_id):
+        nonlocal load_calls
+        load_calls += 1
+        return await real_load(session, provider_id, model_id)
+
+    monkeypatch.setattr(admission_mod, "load_video_price_source", counted_load)
+
+    admission = await admit_reference_video_batch(
+        project_name="demo",
+        project=project,
+        project_path=tmp_path,
+        script={"episode": 1, "generation_mode": "reference_video", "video_units": units},
+        script_file="scripts/episode_1.json",
+        units=units,
+        request_options=ReferenceRequestOptions(),
+        operation="generate_videos",
+        selection=GenerationSelectionMode.EXPLICIT,
+        preview=True,
+    )
+
+    assert len(admission.tickets) == 20
+    assert load_calls == 1
+    assert all(ticket.request_cost is not None for ticket in admission.tickets)

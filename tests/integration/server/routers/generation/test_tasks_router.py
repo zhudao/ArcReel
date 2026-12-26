@@ -7,33 +7,22 @@ from lib.generation.generation_queue import GenerationQueue
 from lib.generation.generation_worker import GenerationWorker
 from lib.generation.task_failure import encode_failure
 from lib.i18n.display_names import DisplayNames
-from lib.project.project_manager import ProjectManager
 from server.http.auth import CurrentUserInfo, get_current_user
 from server.http.error_handlers import register_error_handlers
 from server.http.i18n import get_display_names, get_locale
 from server.routers.generation import tasks as tasks_router
 from tests.auth_deps import AUTH_DEPENDENCIES
 from tests.factories import make_display_names
-from tests.fakes import bind_session_factory, use_generation_queue, use_project_manager
+from tests.fakes import bind_session_factory, use_generation_queue
 
 
 def _display_names(request: Request) -> DisplayNames:
-    """两个供应商使用同一模型 ID，显示名按供应商区分。"""
-    return make_display_names(
-        get_locale(request),
-        providers={"custom-2": "我的中转站", "custom-3": "另一家中转站"},
-        models={("custom-2", "I2V_H3"): "图生视频 H3", ("custom-3", "I2V_H3"): "另一家视频模型"},
-    )
+    return make_display_names(get_locale(request))
 
 
-def _build_app(
-    monkeypatch, queue: GenerationQueue, db_factory, *, pm: ProjectManager | None = None, worker=None
-) -> FastAPI:
+def _build_app(monkeypatch, queue: GenerationQueue, db_factory, *, worker=None) -> FastAPI:
     bind_session_factory(monkeypatch, db_factory)
     use_generation_queue(monkeypatch, queue)
-    monkeypatch.setattr(tasks_router, "get_task_queue", lambda: queue)
-    if pm is not None:
-        use_project_manager(monkeypatch, pm)
     app = FastAPI()
     app.state.generation_worker = worker
     app.dependency_overrides[get_current_user] = lambda: CurrentUserInfo(id="default", sub="testuser", role="admin")
@@ -47,10 +36,9 @@ async def _seed_failed_task(
     queue: GenerationQueue,
     *,
     resource_id: str,
-    error_message: str | None = None,
+    error_message: str,
     project_name: str = "demo",
     media_type: str = "image",
-    result: dict | None = None,
 ) -> str:
     enqueued = await queue.enqueue_task(
         project_name=project_name,
@@ -62,12 +50,7 @@ async def _seed_failed_task(
     claimed = await queue.claim_next_task(media_type=media_type)
     assert claimed is not None
     assert claimed["task_id"] == task_id
-    if result is not None:
-        await queue.mark_task_succeeded(task_id, result=result)
-    elif error_message is not None:
-        await queue.mark_task_failed(task_id, error_message)
-    else:
-        await queue.mark_task_succeeded(task_id, result={})
+    await queue.mark_task_failed(task_id, error_message)
     return task_id
 
 
@@ -180,3 +163,51 @@ class TestTaskErrorLocalization:
             ]
             assert [row["task_id"] for row in proj] == [t_audio]
             assert proj[0]["error_message"].startswith("The audio task was interrupted")
+
+
+class TestTaskPollingEtag:
+    async def test_tasks_endpoints_return_etag_and_304_until_mutated(self, monkeypatch, db_factory):
+        queue = GenerationQueue(session_factory=db_factory)
+        await queue.enqueue_task(
+            project_name="demo",
+            task_type="storyboard",
+            media_type="image",
+            resource_id="E1S01",
+            user_id="default",
+        )
+        app = _build_app(monkeypatch, queue, db_factory)
+
+        endpoints = [
+            "/api/v1/tasks?project_name=demo&page_size=200",
+            "/api/v1/tasks/active?project_name=demo",
+            "/api/v1/projects/demo/tasks?page_size=200",
+            "/api/v1/projects/demo/tasks/active",
+            "/api/v1/tasks/stats?project_name=demo",
+        ]
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            etags: dict[str, str] = {}
+            for url in endpoints:
+                r1 = await client.get(url)
+                assert r1.status_code == 200
+                etag = r1.headers.get("etag")
+                assert etag is not None, f"missing ETag on {url}"
+                assert r1.headers.get("cache-control") == "no-cache"
+                etags[url] = etag
+
+                r304 = await client.get(url, headers={"If-None-Match": etag})
+                assert r304.status_code == 304, f"expected 304 on {url}"
+                assert r304.content == b""
+
+            # Enqueue a second task -> every endpoint must return 200 with a fresh ETag
+            await queue.enqueue_task(
+                project_name="demo",
+                task_type="storyboard",
+                media_type="image",
+                resource_id="E1S02",
+                user_id="default",
+            )
+            for url in endpoints:
+                r_after = await client.get(url, headers={"If-None-Match": etags[url]})
+                assert r_after.status_code == 200, f"expected 200 after mutation on {url}"
+                assert r_after.headers["etag"] != etags[url]

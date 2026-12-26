@@ -82,6 +82,8 @@ async def test_commit_skip_preserves_preflight_skips_and_other_submissions(batch
         )
         for key in ("E1S01", "E1S02")
     ]
+    specs[0].unit_id = "E1S01"
+    specs[0].resource_id = "different"
     specs[0].commit_guard = filled
     batch, _, _ = await submit_generation_batch(
         project_name="demo",
@@ -511,6 +513,32 @@ async def test_interrupted_submission_without_members_is_deleted(batch_queue: Ge
 
     with pytest.raises(GenerationBatchNotFound):
         await batch_queue.get_generation_batch(project_name="demo", batch_id=batch_id)
+
+
+async def test_batch_cancel_includes_member_requeued_after_snapshot(concurrent_session_factory, monkeypatch) -> None:
+    queue = GenerationQueue(session_factory=concurrent_session_factory)
+    batch_id = await queue.create_generation_batch(
+        project_name="demo", operation="generate_storyboards", requested=_snapshot("shot"), blocked=[], source="mcp"
+    )
+    member = await _enqueue(queue, batch_id, "shot")
+    await queue.mark_generation_batch_submitted(project_name="demo", batch_id=batch_id)
+    await queue.claim_next_task("image")
+
+    execute = AsyncSession.execute
+
+    async def requeue_after_snapshot(session, statement, *args, **kwargs):
+        result = await execute(session, statement, *args, **kwargs)
+        if statement.is_select and BatchTask.__tablename__ in str(statement):
+            assert await queue.requeue_running_tasks() == 1
+        return result
+
+    monkeypatch.setattr(AsyncSession, "execute", requeue_after_snapshot)
+    result = await queue.cancel_generation_batch(project_name="demo", batch_id=batch_id)
+    assert result.cancelled == [member["task_id"]]
+    assert result.skipped_terminal == []
+    row = await queue.get_task(member["task_id"])
+    assert row is not None
+    assert row["status"] == "cancelled"
 
 
 async def test_batch_cancel_cancels_queued_members_and_leaves_running_members_to_finish(

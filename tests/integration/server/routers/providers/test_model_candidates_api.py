@@ -18,7 +18,6 @@ from sqlalchemy import delete
 
 from lib.catalog import query as catalog
 from lib.catalog.errors import ModelDiscontinuedError
-from lib.config.service import ConfigService
 from lib.db import get_async_session
 from lib.db.base import Base
 from lib.db.models.config import SystemSetting
@@ -65,7 +64,6 @@ def session_factory_and_engine(db_engine, db_factory):
 
 def _make_app(
     ready_providers: list[str],
-    settings: dict[str, str] | None,
     engine,
     factory,
 ) -> FastAPI:
@@ -79,9 +77,6 @@ def _make_app(
             cred_repo = CredentialRepository(session)
             for name in ready_providers:
                 await cred_repo.create(provider=name, name="default", api_key="test-key")
-            svc = ConfigService(session)
-            for key, value in (settings or {}).items():
-                await svc.set_setting(key, value)
             await session.commit()
         yield
         await engine.dispose()
@@ -104,12 +99,8 @@ def make_client(session_factory_and_engine):
 
     def _make(
         ready_providers: list[str] | None = None,
-        *,
-        with_model_states: bool = False,
-        settings: dict[str, str] | None = None,
     ) -> TestClient:
-        del with_model_states
-        return TestClient(_make_app(ready_providers or [], settings, engine, factory))
+        return TestClient(_make_app(ready_providers or [], engine, factory))
 
     return _make
 
@@ -382,3 +373,30 @@ def test_auxiliary_text_config_round_trip(make_client):
         assert client.get(url).json()["settings"]["text_generation_model"] == choice["value"]
         assert client.patch(url, json={"text_generation_model": "agent:1:gpt-6"}).status_code == 200
         assert client.patch(url, json={"text_generation_model": "agent:bad"}).status_code == 422
+
+
+async def test_get_all_providers_status_include_models_false_parity(session_factory_and_engine):
+    from dataclasses import replace
+
+    from lib.config.service import ConfigService
+    from server.services.model_candidates import enumerate_candidates
+
+    factory, _ = session_factory_and_engine
+    async with factory() as session:
+        await CredentialRepository(session).create(provider="dashscope", name="default", api_key="sk-test")
+        await session.commit()
+
+    async with factory() as session:
+        svc = ConfigService(session)
+        full = await svc.get_all_providers_status(include_models=True)
+        slim = await svc.get_all_providers_status(include_models=False)
+
+        assert len(full) == len(slim)
+        for f, s in zip(full, slim, strict=True):
+            assert f.models is not None
+            assert s.models is None
+            assert replace(f, models=None) == s
+
+        candidates, provider_names = await enumerate_candidates(svc, session)
+        assert any(c.option == DS_I2V_ONLY for c in candidates)
+        assert "dashscope" in provider_names

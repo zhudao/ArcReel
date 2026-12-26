@@ -29,6 +29,8 @@ STATE_JSON="$(uv run python scripts/local_instance.py start)"
 echo "$STATE_JSON" > "$EVIDENCE_DIR/instance.json"
 BASE_URL="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["base_url"])' "$STATE_JSON")"
 DATA_DIR="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["data_dir"])' "$STATE_JSON")"
+# Suppress the first-run onboarding checklist by default on unauthenticated instances so screenshots and ARIA snapshots stay clean (skip only when testing onboarding itself; on --auth instances pass -H "Authorization: Bearer $TOKEN" after login or click 「隐藏引导」 in UI).
+curl -sf -X POST "$BASE_URL/api/v1/onboarding/seen" > /dev/null
 ```
 
 Windows (PowerShell — uses the same variable names as Bash; use `curl.exe` instead of PowerShell's `curl` alias):
@@ -46,11 +48,14 @@ Set-Content -Encoding utf8 (Join-Path $EVIDENCE_DIR "instance.json") $STATE_JSON
 $STATE = $STATE_JSON | ConvertFrom-Json
 $BASE_URL = $STATE.base_url
 $DATA_DIR = $STATE.data_dir
+# Suppress the first-run onboarding checklist by default on unauthenticated instances (on --auth instances pass Authorization: Bearer <token> after login or click 「隐藏引导」 in UI).
+curl.exe -sf -X POST "$BASE_URL/api/v1/onboarding/seen" | Out-Null
 ```
 
+- **Defaults and flags:** `local_instance.py start` builds `frontend/dist` and outputs JSON to stdout by default — there is no `--build` or `--json` flag. Pass `--skip-build` / `--no-build` only when `frontend/dist` is already fresh. Omit `--data-dir` (auto-creates a temp dir) or pass a non-existent/empty directory, since non-empty directories without `.arcreel-local-instance` are rejected. Never place `$EVIDENCE_DIR` inside `$DATA_DIR`.
 - **Readiness:** `local_instance.py start` exits `0` only after Vite finishes building `frontend/dist`, Uvicorn runs database migrations and startup hooks, and `GET /health` returns `{"status": "ok"}`.
+- **Suppress onboarding by default:** a fresh DB opens a non-blocking bottom-right onboarding checklist (`.sg-onboarding-checklist`, auto-expanding once on the empty lobby). Keep the `POST "$BASE_URL/api/v1/onboarding/seen"` call in Launch on every fresh instance so snapshots and screenshots stay uncluttered unless you are testing onboarding itself.
 - **Auth-gated runs:** pass `--auth --username admin --password <pass>` to `start` (default password is `arcreel-local-verify`).
-- **Optional onboarding suppression:** on a fresh DB, first visit shows the onboarding tour unless dismissed in the UI or via `POST $BASE_URL/api/v1/onboarding/seen`. Dismiss it only when the feature under test is not onboarding itself.
 
 ## Doctor
 
@@ -82,10 +87,13 @@ agent-browser --session "$SESSION" open "$BASE_URL/app/studio"
 agent-browser --session "$SESSION" snapshot -i
 ```
 
-- **Prefer stable handles:** use ARIA roles/names (`find role button click --name "新建项目"`), explicit `data-testid` (`[data-testid="studio-stage"]`, `[data-testid="studio-sidebar"]`, `[data-testid="lobby-topbar"]`), and URL routes over coordinates or CSS class chains.
+- **Never use `wait --load networkidle`:** ArcReel Web Studio keeps persistent SSE/polling connections open, so `networkidle` always times out after 25s. Use `wait --text "..."` or `wait <selector>` instead.
+- **Never reuse `@e<N>` refs across clicks, fills, or navigation:** DOM changes invalidate previous refs (`Unknown ref`). Re-run `snapshot -i` after each state change, or prefer stable `find role ...` / `data-testid` handles.
+- **Prefer stable handles:** use ARIA roles/names (`find role button click --name "新建项目"`), pass `--exact` when a label is a prefix of another control (such as `原文` vs `原文与分集`), and use explicit `data-testid` (`[data-testid="studio-stage"]`, `[data-testid="studio-sidebar"]`, `[data-testid="lobby-topbar"]`) and URL routes over coordinates or CSS class chains.
+- **Stretched-card and custom-radio `::after` hit-tests:** `agent-browser` rejects clicking controls covered by their own `::after` pseudo-element (such as global asset card buttons or custom radio cards). Use `focus <selector>` + `press Enter`/`Space` (or click the enclosing `<label>` / menu item) instead.
 - **Test real SPA navigation:** once inside the app, switch tabs, stages, episodes, and settings by clicking real links/buttons. Do not substitute `open`/`page.goto()` reloads for in-app navigation — reloads trigger full document teardown and create false-positive white flashes.
 - **Dual themes:** test both light and dark themes (`--color-scheme dark` or the in-app theme switch).
-- **Automated multi-step or motion runs:** when driving complex drag/selection/SSE flows or running the existing regression suite, use Playwright from `frontend/` (`pnpm --dir frontend e2e:live`, passing `E2E_PORT=<free-port>` if the default port is busy).
+- **Automated multi-step or motion runs:** when driving complex drag/selection/SSE flows or running the existing regression suite, use Playwright from `frontend/` (`pnpm --dir frontend e2e:live`, with a separate backend and automatic port per worker).
 - **Feature recipes:** check [features/README.md](features/README.md) for concrete user journeys, exact selectors, and known gotchas.
 
 ## Evidence
@@ -112,6 +120,7 @@ try { agent-browser --session $SESSION close } catch {}
 uv run python scripts/local_instance.py stop --data-dir $DATA_DIR
 ```
 
+- **Never run shell `rm` or `rm -rf` for cleanup:** unattended runs hit destructive-command approval deadlocks. Always let `local_instance.py stop --data-dir "$DATA_DIR"` remove `$DATA_DIR` safely, and keep `$EVIDENCE_DIR` in `/tmp/...` intact.
 - Close any extra browser sessions or probe child processes you started before stopping the backend.
 - `local_instance.py stop` verifies `(pid, created_at)` ownership, waits for port release, and deletes `$DATA_DIR` only after checking `.arcreel-local-instance`.
 - **Preserve evidence:** `$EVIDENCE_DIR` lives outside `$DATA_DIR` and must survive cleanup intact. Confirm `ls -la "$EVIDENCE_DIR"` after teardown.
@@ -121,4 +130,4 @@ uv run python scripts/local_instance.py stop --data-dir $DATA_DIR
 | Helper | Purpose | Invocation |
 | --- | --- | --- |
 | [scripts/local_instance.py](../../../scripts/local_instance.py) | Start, inspect, and stop isolated ArcReel instances | `uv run python scripts/local_instance.py {start,status,stop} ...` |
-| [scripts/doctor.py](scripts/doctor.py) | Read-only 6-point readiness and build-freshness check | `uv run python .agents/skills/verify-arcreel/scripts/doctor.py --data-dir "$DATA_DIR"` |
+| [scripts/doctor.py](scripts/doctor.py) | Read-only 7-point readiness and build-freshness check | `uv run python .agents/skills/verify-arcreel/scripts/doctor.py --data-dir "$DATA_DIR"` |

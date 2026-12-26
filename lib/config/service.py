@@ -12,7 +12,6 @@ from lib.config.repository import ProviderConfigRepository, SystemSettingReposit
 from lib.db.repositories.credential_repository import CredentialRepository
 from lib.infra.schema_guards import is_int
 
-DEFAULT_AUDIO_BACKEND = "dashscope/qwen3-tts-flash"
 MIN_VIDEO_POLL_TIMEOUT_SECONDS = 60
 
 DEFAULT_REFERENCE_TOTAL_MAX_BYTES = 8 * 1024 * 1024
@@ -86,7 +85,7 @@ class ConfigService:
         self._validate_provider(provider)
         await self._provider_repo.delete(provider, key, flush=flush)
 
-    async def get_all_providers_status(self) -> list[ProviderStatus]:
+    async def get_all_providers_status(self, *, include_models: bool = True) -> list[ProviderStatus]:
         cred_repo = CredentialRepository(self._provider_repo.session)
         active_creds = await cred_repo.get_active_credentials_bulk()
         credential_counts = await cred_repo.count_by_provider_bulk()
@@ -94,7 +93,7 @@ class ConfigService:
         statuses = []
         for name, meta in PROVIDER_REGISTRY.items():
             status: Literal["ready", "unconfigured", "error"] = "ready" if name in active_creds else "unconfigured"
-            models_dict = {mid: asdict(mi) for mid, mi in catalog.list_models(name).items()}
+            models_dict = {mid: asdict(mi) for mid, mi in catalog.list_models(name).items()} if include_models else None
             statuses.append(
                 ProviderStatus(
                     name=name,
@@ -150,19 +149,6 @@ class ConfigService:
             )
         await self._setting_repo.set("video_poll_timeout_seconds", str(value))
 
-    async def get_default_audio_backend(self) -> tuple[str, str]:
-        raw = await self._setting_repo.get("default_audio_backend", DEFAULT_AUDIO_BACKEND)
-        return self._parse_backend(raw, DEFAULT_AUDIO_BACKEND)
-
-    async def get_narration_voice(self) -> str:
-        raw = await self._setting_repo.get("narration_voice", "")
-        return raw.strip()
-
-    async def get_narration_speed(self) -> float | None:
-        """旁白语速（全局 setting）。未设置/损坏值返回 None，由各 audio backend 按自身能力处理。"""
-        raw = await self._setting_repo.get("narration_speed", "")
-        return self.parse_narration_speed(raw)
-
     @staticmethod
     def parse_narration_speed(raw: str) -> float | None:
         """把存储态语速字符串解析为有效正有限数；空白/非数值/非正/inf/nan 一律视为未设置。"""
@@ -198,14 +184,6 @@ class ConfigService:
             raise ProviderConfigValueError(provider, key, value, code=_MAX_WORKERS_CODE) from None
         if parsed < 1:
             raise ProviderConfigValueError(provider, key, value, code=_MAX_WORKERS_CODE)
-
-    @staticmethod
-    def _parse_backend(raw: str, fallback: str) -> tuple[str, str]:
-        if "/" in raw:
-            provider_id, model_id = raw.split("/", 1)
-            return provider_id, model_id
-        parts = fallback.split("/", 1)
-        return parts[0], parts[1]
 
 
 async def read_video_poll_timeout_seconds() -> int:

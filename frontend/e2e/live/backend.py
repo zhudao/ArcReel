@@ -184,11 +184,11 @@ def serve(port: int, data_dir: str, *, auth_enabled: bool = False, port_file: st
         return JSONResponse({"task_id": f"trial-job-{trial_job_counter}"})
 
     @control.get("/relay/v1/video/fetch/{job_id}")
-    async def relay_video_fetch(job_id: str) -> JSONResponse:
+    async def relay_video_fetch(job_id: str, request: Request) -> JSONResponse:
         return JSONResponse(
             {
                 "status": "completed",
-                "video_url": f"http://127.0.0.1:{port}/__playwright/relay/files/{job_id}.mp4",
+                "video_url": f"{request.base_url}__playwright/relay/files/{job_id}.mp4",
             }
         )
 
@@ -355,6 +355,8 @@ def serve(port: int, data_dir: str, *, auth_enabled: bool = False, port_file: st
                 reply_text = "蓝灰色水彩"
             elif prompt.startswith("Summarize the following story"):
                 reply_text = json.dumps({"synopsis": "雨夜古城停电。"})
+            elif "<message>\n" in prompt and prompt.endswith("\n</message>"):
+                reply_text = prompt.split("<message>\n", 1)[1].removesuffix("\n</message>").strip()
             else:
                 reply_text = prompt.rsplit("\n", 1)[-1]
 
@@ -451,7 +453,7 @@ def serve(port: int, data_dir: str, *, auth_enabled: bool = False, port_file: st
         patch.object(auxiliary_text, "enumerate_candidates", return_value=([], {})),
         patch.object(auxiliary_text, "default_driver_registry", get_driver_registry),
     ):
-        uvicorn.run(backend.app, host="127.0.0.1", port=port)
+        _run_uvicorn_with_bound_socket(backend.app, port, port_file)
 
 
 if __name__ == "__main__":

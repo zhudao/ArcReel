@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 logger = logging.getLogger(__name__)
 
@@ -39,8 +39,9 @@ from lib.speech.narration_config import (
 from lib.speech.speech_rate import SPEECH_RATE_FIELD
 from lib.telemetry.client import telemetry
 from server.http.auth import CurrentUser, reject_embedded_agent
+from server.http.conditional_json import json_etag_response
 from server.http.dependencies import ProjectReads, require_project_migration_ok
-from server.http.i18n import Translator
+from server.http.i18n import Translator, get_locale
 from server.routers._validators import validate_backend_value
 from server.routers.projects import (
     archive_routes,
@@ -51,32 +52,16 @@ from server.routers.projects import (
 from server.routers.projects.archive_routes import export_project_archive, get_archive_service
 from server.routers.projects.schemas import (
     CreateProjectRequest,
-    EpisodePatch,
-    InsertScriptItemRequest,
-    MoveScriptItemRequest,
-    RegisteredCount,
-    UpdateEpisodeRequest,
-    UpdateOverviewRequest,
     UpdateProjectRequest,
-    UpdateSceneRequest,
-    UpdateSegmentRequest,
-    UpdateShotRequest,
-    WorkspaceEpisode,
-    WorkspaceResponse,
-    WorkspaceSummary,
     validated_episode_target_duration,
     validated_speech_rate,
 )
 from server.routers.projects.script_routes import (
-    get_script_batch_editor,
     get_script_batch_editor_factory,
-    preview_script_item_prompts,
-    script_revision,
 )
 from server.routers.projects.workspace_routes import (
     ProjectSummaryServiceDep,
     get_project_summary_service,
-    get_video_capabilities,
     merge_episode_summaries,
     project_status_payload,
 )
@@ -108,11 +93,17 @@ _NO_ACTIVITY = datetime.min.replace(tzinfo=UTC)
 
 
 @router.get("/projects")
-async def list_projects(summaries: ProjectSummaryServiceDep, _t: Translator):
+async def list_projects(
+    request: Request,
+    summaries: ProjectSummaryServiceDep,
+    _t: Translator,
+    coalescer: ProjectReads,
+):
     """列出所有项目，最近有活动的在前。"""
+    manager = get_project_manager()
+    locale = get_locale(request)
 
     def _sync():
-        manager = get_project_manager()
         projects = []
         last_activity: dict[str, datetime] = {}
         for name in manager.list_projects():
@@ -175,7 +166,16 @@ async def list_projects(summaries: ProjectSummaryServiceDep, _t: Translator):
         projects.sort(key=lambda p: last_activity.get(p["name"], _NO_ACTIVITY), reverse=True)
         return {"projects": projects}
 
-    return await run_sync_transaction(_sync)
+    payload = await coalescer.run(
+        (
+            "projects-list",
+            id(manager),
+            locale,
+            id(summaries.pm if type(summaries) is ProjectSummaryService else summaries),
+        ),
+        lambda: run_sync_transaction(_sync),
+    )
+    return json_etag_response(request, payload)
 
 
 @router.post("/projects")
@@ -284,7 +284,7 @@ async def create_project(
                 "content_type": req.content_mode or "narration",
                 "generation_method": req.generation_mode,
                 "narration_delivery": req.narration_delivery,
-                "source_type": "idea" if req.from_idea else "brief" if req.brief else "manual",
+                "source_type": req.source_type or ("idea" if req.from_idea else "brief" if req.brief else "manual"),
             },
         )
         return result
@@ -447,28 +447,12 @@ router.include_router(source_overview_routes.router)
 
 __all__ = [
     "CreateProjectRequest",
-    "EpisodePatch",
-    "InsertScriptItemRequest",
-    "MoveScriptItemRequest",
-    "RegisteredCount",
-    "UpdateEpisodeRequest",
-    "UpdateOverviewRequest",
     "UpdateProjectRequest",
-    "UpdateSceneRequest",
-    "UpdateSegmentRequest",
-    "UpdateShotRequest",
-    "WorkspaceEpisode",
-    "WorkspaceResponse",
-    "WorkspaceSummary",
     "export_project_archive",
     "get_archive_service",
     "get_project_summary_service",
-    "get_script_batch_editor",
     "get_script_batch_editor_factory",
-    "get_video_capabilities",
-    "preview_script_item_prompts",
     "purge_deleted_project",
     "router",
-    "script_revision",
     "self_auth_router",
 ]

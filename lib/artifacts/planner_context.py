@@ -1,6 +1,7 @@
 """产物目标态规划上下文、共享版本读取与底层观察基础。"""
 
 import json
+import os
 import re
 from collections.abc import Callable, Generator, Iterable, Mapping
 from contextlib import contextmanager
@@ -27,20 +28,16 @@ from lib.artifacts.generation_input import (
 )
 from lib.artifacts.input_gap import project_basis_records_gaps
 from lib.artifacts.legacy_history_index import LegacyHistoryIndex
-from lib.artifacts.media_artifact_currency import (
-    CURRENT_AUDIO_RULES,
-    AudioBasisRules,
-    VideoDurationOverride,
-)
 from lib.artifacts.sqlite_history import SQLiteHistory
 from lib.artifacts.visual_artifact_provenance import (
     VisualReference,
-    visual_file_digest,
 )
+from lib.material.work_files import material_file_digest
 from lib.project.asset_types import (
     ASSET_SPECS,
     DERIVATIVES_FIELD,
     asset_name_comparison_key,
+    normalize_asset_name,
 )
 from lib.project.project_migration_failure import ProjectMigrationError
 from lib.project.project_migration_report import MigrationSkippedArtifact, SkippedArtifactCategory
@@ -154,11 +151,32 @@ class RuntimePlanningContext:
 
     selected_sheets: dict[tuple[str, str], dict] = field(default_factory=dict)
     asset_aliases: dict[int, dict[str, str]] = field(default_factory=dict)
+    episode_selected: dict[tuple[str, str], dict[str, Any] | None] = field(default_factory=dict)
+    digest_cache: dict[Path, str] = field(default_factory=dict)
 
     def episode_bindings(self, project: Mapping[str, Any]) -> Mapping[int, EpisodeBinding]:
         if self.bindings is None:
             self.bindings = {binding.episode: binding for binding in _episode_bindings(project)}
         return self.bindings
+
+    def preload_episode_history(self, store: SQLiteHistory | None, episode: EpisodeScriptInputs) -> None:
+        if store is None or not episode.by_id:
+            return
+        video_type = "reference_videos" if episode.kind == "video_units" else "videos"
+        missing = [
+            (kind, item_id)
+            for item_id in episode.by_id
+            for kind in ("storyboards", video_type, "audio")
+            if (kind, item_id) not in self.episode_selected
+        ]
+        if not missing:
+            return
+        loaded = store.selected_resources(missing)
+        for kind, item_id in missing:
+            self.episode_selected[kind, item_id] = loaded.get(kind, {}).get(item_id)
+
+    def clear_episode_history(self) -> None:
+        self.episode_selected.clear()
 
     def selected_history(
         self,
@@ -171,12 +189,30 @@ class RuntimePlanningContext:
         proof_version: int | None = None,
     ) -> Mapping[str, Any]:
         if store is not None:
+            key_list = list(keys)
             if equivalent:
-                keys = tuple(keys)
-                if proof_version is None and len(keys) == 1 and keys[0] in self.selected_sheets:
-                    return self.selected_sheets[keys[0]]
-                keys = [pair for kind, name in keys for pair in store.equivalent_keys(kind, name)]
-            return store.selected_resources(keys, proof_version=proof_version)
+                if proof_version is None and len(key_list) == 1:
+                    kind, name = key_list[0]
+                    lookup_key = (kind, normalize_asset_name(name))
+                    if lookup_key in self.selected_sheets:
+                        return self.selected_sheets[lookup_key]
+                    if key_list[0] in self.selected_sheets:
+                        return self.selected_sheets[key_list[0]]
+                if proof_version is None:
+                    merged: dict[str, dict[str, Any]] = {}
+                    for bucket_map in store.selected_equivalents(key_list).values():
+                        for kind, bucket in bucket_map.items():
+                            merged.setdefault(kind, {}).update(bucket)
+                    return merged
+                key_list = [pair for kind, name in key_list for pair in store.equivalent_keys(kind, name)]
+            elif proof_version is None and key_list and all(key in self.episode_selected for key in key_list):
+                cached_result: dict[str, dict[str, Any]] = {}
+                for kind, name in key_list:
+                    entry = self.episode_selected[kind, name]
+                    if entry is not None:
+                        cached_result.setdefault(kind, {})[name] = entry
+                return cached_result
+            return store.selected_resources(key_list, proof_version=proof_version)
         relative = "versions/versions.json"
         observation = adapter.inspect_artifact(relative)
         if observation.blocker is not None:
@@ -365,30 +401,27 @@ class PlannerBase:
         allow_stale_formal_targets: bool = False,
         pending_renames: Mapping[str, str] | None = None,
         pending_entries: Mapping[ArtifactKey, ArtifactManifestEntry | None] | None = None,
-        audio_rules: AudioBasisRules = CURRENT_AUDIO_RULES,
-        duration_override: VideoDurationOverride | None = None,
-        legacy_audio_entries: Mapping[ArtifactKey, ArtifactManifestEntry] | None = None,
         shared_versions: SharedVersionMetadata | None = None,
         runtime: RuntimePlanningContext | None = None,
         parsed_project: dict[str, Any] | None = None,
         manifest_snapshot: ArtifactManifestSnapshot | None = None,
         shared_observations: dict[str, ArtifactObservation] | None = None,
+        adapter: ProjectArtifactManifestAdapter | None = None,
     ) -> None:
         self.project_dir = project_dir.resolve(strict=True)
         store = SQLiteHistory(self.project_dir)
         self.history_store = store if store.path.is_file() else None
         self._history_path = store.path
-        self.adapter = ProjectArtifactManifestAdapter(
-            self.project_dir, legacy_history=runtime.history if runtime else None
+        self.adapter = (
+            adapter
+            if adapter is not None
+            else ProjectArtifactManifestAdapter(self.project_dir, legacy_history=runtime.history if runtime else None)
         )
         self.project_path = self.project_dir / "project.json"
         self.pending_renames = dict(pending_renames or {})
         self.pending_entries = dict(pending_entries or {})
-        self.audio_rules = audio_rules
-        self.duration_override = duration_override
-        self.legacy_audio_entries = legacy_audio_entries
         self.manifest_snapshot = manifest_snapshot
-        self.shared_observations = shared_observations
+        self.shared_observations: dict[str, ArtifactObservation] | None = shared_observations
         if episode_scope is not None and (type(episode_scope) is not int or episode_scope < 1):
             raise ValueError("episode scope must be a positive integer or null")
         self.episode_scope = episode_scope
@@ -429,15 +462,10 @@ class PlannerBase:
         self._grid_members: dict[
             tuple[int, str | None], dict[tuple[str, int, str], tuple[ArtifactKey, ArtifactBasis]]
         ] = {}
-
-    def _legacy_audio_entries(self) -> Mapping[ArtifactKey, ArtifactManifestEntry] | None:
-        """Audio claims for legacy narrated durations; ``None`` reads them from storage."""
-
-        if self.legacy_audio_entries is not None:
-            return self.legacy_audio_entries
-        if self._activation_mode:
-            return self.entries
-        return None if self.manifest_snapshot is None else self.manifest_snapshot.entries
+        self._digest_cache: dict[Path, str] = runtime.digest_cache if runtime is not None else {}
+        self._selected_versions_cache: dict[tuple[str, str], Mapping[str, Any] | None] = {}
+        self._proven_media_stats: dict[str, tuple[str, os.stat_result | None]] = {}
+        self._preloaded_asset_versions: Mapping[str, Any] | None = None
 
     def load_episode_bindings(self) -> None:
         if self._bindings_loaded:
@@ -465,6 +493,8 @@ class PlannerBase:
                 continue
             with self._episode_context(binding):
                 self._load_episode(binding)
+        if self.runtime is not None and self.episode_scope is not None and self.episodes:
+            self.runtime.preload_episode_history(self.history_store, self.episodes[0])
         self._episodes_loaded = True
 
     @contextmanager
@@ -523,7 +553,12 @@ class PlannerBase:
         self._skip(key, artifact_path, blocker.detail, category=category)
 
     def _load_versions(
-        self, keys: Iterable[tuple[str, str]], *, equivalent: bool = False, proof_version: int | None = None
+        self,
+        keys: Iterable[tuple[str, str]],
+        *,
+        equivalent: bool = False,
+        proof_version: int | None = None,
+        selected_only: bool = False,
     ) -> Mapping[str, Any]:
         if self.runtime is not None:
             return self.runtime.selected_history(
@@ -540,7 +575,15 @@ class PlannerBase:
             if self.dependencies.setdefault(store.path, revision) != revision:
                 raise ArtifactManifestError("version history changed during planning")
             if equivalent:
-                keys = [pair for kind, name in keys for pair in store.equivalent_keys(kind, name)]
+                if selected_only and proof_version is None:
+                    merged: dict[str, dict[str, Any]] = {}
+                    for bucket_map in store.selected_equivalents(keys).values():
+                        for kind, bucket in bucket_map.items():
+                            merged.setdefault(kind, {}).update(bucket)
+                    return merged
+                return store.resources_by_equivalent(keys)
+            if selected_only:
+                return store.selected_resources(keys, proof_version=proof_version)
             return store.resources(keys)
         self.absent_paths.add(self._history_path)
         if self._versions is not None:
@@ -624,16 +667,22 @@ class PlannerBase:
         )
 
     def _track_dependency_digest(self, path: Path) -> str:
+        cached = self._digest_cache.get(path)
+        if cached is not None:
+            self._remember_dependency_digest(path, cached)
+            return cached
         try:
-            digest = visual_file_digest(path)
+            digest = material_file_digest(path)
         except OSError as exc:
             raise ValueError(f"cannot read artifact activation dependency: {path}") from exc
         self._remember_dependency_digest(path, digest)
+        self._digest_cache[path] = digest
         return digest
 
     def _remember_dependency_digest(self, path: Path, digest: str) -> None:
         """Record an already-observed file digest for the final stability gate."""
 
+        self._digest_cache.setdefault(path, digest)
         if self.runtime is not None:
             return
         previous = self.dependency_digests.setdefault(path, digest)
@@ -654,12 +703,12 @@ class PlannerBase:
             return snapshot
         if self.shared_observations is None:
             observation = self.adapter.inspect_artifact(relative_path)
-            if self.runtime is None and observation.blocker is None and not observation.present:
-                self.absent_paths.add(self.project_dir / observation.artifact_path)
-            return observation
-        observation = self.shared_observations.get(relative_path)
-        if observation is None:
-            observation = self.shared_observations[relative_path] = self.adapter.inspect_artifact(relative_path)
+        else:
+            observation = self.shared_observations.get(relative_path)
+            if observation is None:
+                observation = self.shared_observations[relative_path] = self.adapter.inspect_artifact(relative_path)
+        if self.runtime is None and observation.blocker is None and not observation.present:
+            self.absent_paths.add(self.project_dir / observation.artifact_path)
         return observation
 
     def _read_required_control_file(self, relative_path: str, label: str) -> bytes:

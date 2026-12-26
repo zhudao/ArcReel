@@ -1,5 +1,63 @@
 # Changelog
 
+## [1.1.0](https://github.com/ArcReel/ArcReel/compare/v1.0.0...v1.1.0) (2026-12-25)
+
+
+### 🌟 版本亮点
+
+* **性能与流畅度：** 优化了大项目启动、大厅与分镜刷新、模型目录、技能市场、Agent 流式对话和多镜头时间线预览的响应速度，切换页面时不再频繁闪出加载占位。静帧成片渲染减少了重复解码，项目备份和剪映草稿导出更快，导出和下载视频时的内存占用也随之下降。
+* **桌面端改进：** 缩短了 Windows 安装和首次启动耗时。数据目录不可写或本地服务启动失败时，维护页会说明原因和路径，并提供「选择其他目录」「恢复默认目录」或「下载安装包」入口，不再卡在报错页。连接远程实例时顶部保留切换入口，也可按 `Ctrl/Cmd+Shift+L` 切回「本机工作区」。弹窗、侧边面板和暗房查看器移到窗口标题栏下方，关闭面板时不再误点窗口关闭按钮。
+* **自定义风格：** 原来在项目设置选「自定义风格」必须先上传参考图，无法直接编辑文字，移除参考图还会清空描述。现在可以直接编写并保存风格描述，参考图改为可选，删图后保留文字；用 AI 从参考图提炼描述时，会先预览结果，选择替换、追加或取消，不会直接覆盖手写内容。
+* **Windows 下的 Pi 与会话标题：** Windows 现支持在「设置 → Agent」安装和更新 Pi，桌面版内置的 Pi 也能在应用内更新，同时能识别通过 npm 或官方安装包安装的 CLI；安装失败会显示错误详情。从拆分原文、生成或改写脚本新建的会话会自动使用对应操作名作为标题，点击会话标题也可以直接重命名。
+* **快速上手与示例项目：** 首次打开时按配置供应商、配置创作 Agent、新建项目三步引导，完成一项自动勾选，之后可在「设置 → 关于」重新打开。还没配置模型时，可以直接「打开示例项目」，在自带脚本、资产、分镜图和预演时间线的项目里浏览流程、试改台词，不产生模型费用。
+
+### ✨ 新功能
+
+* **agent:** 在 Windows 安装和更新托管 Pi，补齐原生 CLI 检测 ([#4668](https://github.com/ArcReel/ArcReel/issues/4668)) ([a2615c6](https://github.com/ArcReel/ArcReel/commit/a2615c68a2f0bda552b9ee6e57509f56f4be3e04))
+* **onboarding:** redesign first-run guidance with driver.js checklist, mini-tours, and editable sample project ([#4714](https://github.com/ArcReel/ArcReel/issues/4714)) ([ecf17e7](https://github.com/ArcReel/ArcReel/commit/ecf17e74f93cc47db25084e59fe64a3752e4ac64))
+* **settings:** allow direct custom style editing with optional reference image extraction ([#4670](https://github.com/ArcReel/ArcReel/issues/4670)) ([f7091c2](https://github.com/ArcReel/ArcReel/commit/f7091c2b85757ce200b4a49726af2437572ee828))
+
+
+### 🐛 Bug 修复
+
+* **agent-tooling:** add eval suite and harden MCP tools, runtime profile, and repo CLIs ([#4712](https://github.com/ArcReel/ArcReel/issues/4712)) ([3405525](https://github.com/ArcReel/ArcReel/commit/3405525559ec9e0f58bde56d0ded5f49d30044d6))
+* **agent:** detect Windows npm CLI shims, unlock Desktop bundled Pi updates, and expose install diagnostics ([#4667](https://github.com/ArcReel/ArcReel/issues/4667)) ([41541ac](https://github.com/ArcReel/ArcReel/commit/41541ac088bd438d73ca46d53e17b974c6bff11c))
+* **backend:** harden archive import and skill unpack, fix lease, validation, and runtime defects ([#4693](https://github.com/ArcReel/ArcReel/issues/4693)) ([43b4b94](https://github.com/ArcReel/ArcReel/commit/43b4b948fd5692e6ef7931052a0d3bd5a45b0f3d))
+* **comfyui:** 仅对前缀通配参考音频端口校验数字后缀以兼容单口可选节点 ([#4659](https://github.com/ArcReel/ArcReel/issues/4659)) ([9789406](https://github.com/ArcReel/ArcReel/commit/978940657d3c02d18eb189fd18ad04f30d990b9f))
+* **comfyui:** 裁剪执行错误留痕中的巨型张量快照以防诊断记录膨胀 ([#4658](https://github.com/ArcReel/ArcReel/issues/4658)) ([00bb813](https://github.com/ArcReel/ArcReel/commit/00bb813db40219b18973dffb346c0885be97c323))
+* **deps:** 修复桌面打包与 HTML 解析依赖告警并更新工作区锁文件 ([#4655](https://github.com/ArcReel/ArcReel/issues/4655)) ([f3d3fef](https://github.com/ArcReel/ArcReel/commit/f3d3fef1c45c61897cc220b6822af767a9d87ae8))
+* **desktop:** add data folder boot recovery and host-level remote workspace switcher ([#4663](https://github.com/ArcReel/ArcReel/issues/4663)) ([1abadd4](https://github.com/ArcReel/ArcReel/commit/1abadd485dbc4fca6090869ad39862606c84aeae))
+* **desktop:** offset sheets, dialogs, and darkroom viewers below native window chrome ([#4672](https://github.com/ArcReel/ArcReel/issues/4672)) ([176c021](https://github.com/ArcReel/ArcReel/commit/176c0211c785a75850d1175891603debcf2e646c))
+* **desktop:** 区分本地服务启动故障并提供官方安装包入口 ([#4664](https://github.com/ArcReel/ArcReel/issues/4664)) ([c87d173](https://github.com/ArcReel/ArcReel/commit/c87d173f7ec2768f935b9a17fc6fc81a80df8b3f))
+* **generation:** 统一生成任务与端点试跑的失败分类和诊断处理 ([#4661](https://github.com/ArcReel/ArcReel/issues/4661)) ([acd664d](https://github.com/ArcReel/ArcReel/commit/acd664df0f5dc036e1ab31b514a0e05febec808b))
+* **studio:** eliminate skeleton flashes via lazyNamed sync preload, delayed reveal, and session caches ([#4706](https://github.com/ArcReel/ArcReel/issues/4706)) ([af5e708](https://github.com/ArcReel/ArcReel/commit/af5e708acbbbccf0e29bcf122bddfd9f295deeec))
+* **studio:** fix settings and session state bugs, repair broken tests, remove vacuous tests ([#4696](https://github.com/ArcReel/ArcReel/issues/4696)) ([33a367e](https://github.com/ArcReel/ArcReel/commit/33a367e26c9c29e9c99e7f18124191b3c7b036a0))
+* **studio:** preset authoring session titles, harden _auto_title, and add inline rename ([#4682](https://github.com/ArcReel/ArcReel/issues/4682)) ([ce2e621](https://github.com/ArcReel/ArcReel/commit/ce2e6218d4d0afcc3b9e68a82a45e69221e79a9d))
+
+
+### ⚡ 性能优化
+
+* **agent:** eliminate O(N^2) streaming parse and chat re-render storms ([#4703](https://github.com/ArcReel/ArcReel/issues/4703)) ([a05657b](https://github.com/ArcReel/ArcReel/commit/a05657b7e2edd22dd13f86d22edabf06d08d53b0))
+* **api:** cache project listings, optimize asset-sheet indexing, and stop workbench re-render cascades ([#4702](https://github.com/ArcReel/ArcReel/issues/4702)) ([f2381f5](https://github.com/ArcReel/ArcReel/commit/f2381f5dbc800edcf6ec9a5e61ab04e6f6acf639))
+* **archive:** store media in ZIP, stream Jianying drafts, and cache canonical/probe lookups ([#4705](https://github.com/ArcReel/ArcReel/issues/4705)) ([f3a3ae2](https://github.com/ArcReel/ArcReel/commit/f3a3ae2f4f178814356957cee4dfc9d1ddaadad1))
+* **artifacts:** batch SQLiteHistory queries and eliminate planner connection storms ([#4700](https://github.com/ArcReel/ArcReel/issues/4700)) ([d5bead9](https://github.com/ArcReel/ArcReel/commit/d5bead97132fb39cb74efb196382c589204ebd35))
+* **catalog:** index catalog matching, skip unused provider models, and cache CLI version probes ([#4710](https://github.com/ArcReel/ArcReel/issues/4710)) ([8000f22](https://github.com/ArcReel/ArcReel/commit/8000f2283a145f407bf35fd8e165989f6bc75e6b))
+* **db:** index hot queries and coalesce batch wakeups ([#4699](https://github.com/ArcReel/ArcReel/issues/4699)) ([bef7196](https://github.com/ArcReel/ArcReel/commit/bef71967fac2571cd39cdeaa0d49afcaeba03667))
+* **desktop:** 缩短 Windows 同卷安装与首次启动耗时 ([#4671](https://github.com/ArcReel/ArcReel/issues/4671)) ([fe8a291](https://github.com/ArcReel/ArcReel/commit/fe8a29181b2b8490f672415f788f59d7fef8cfe1))
+* **edit:** isolate timeline playhead updates from React renders at 60fps ([#4697](https://github.com/ArcReel/ArcReel/issues/4697)) ([9c7d50f](https://github.com/ArcReel/ArcReel/commit/9c7d50f13590caf32eec99f8ae27d0a3bc85bcbe))
+* **events:** reuse cached project snapshot on unchanged task terminal batches ([#4677](https://github.com/ArcReel/ArcReel/issues/4677)) ([f371324](https://github.com/ArcReel/ArcReel/commit/f37132451c498babc2e29a0d6e65a01211efba5a))
+* **ffmpeg:** decode still-image clips once and encode single frame before timestamp ([#4713](https://github.com/ArcReel/ArcReel/issues/4713)) ([d268d4d](https://github.com/ArcReel/ArcReel/commit/d268d4d35896a8c0250a203c1a8a31b03f79c6f2))
+* **market:** cache parsed market index snapshots and O(1) slug lookups ([#4708](https://github.com/ArcReel/ArcReel/issues/4708)) ([f12b45e](https://github.com/ArcReel/ArcReel/commit/f12b45e202bc2eadc19446fc6c59cf41e74c0715))
+* **queue:** add event-driven worker wake, bulk cancel/recovery, price/script caching, and SSE jitter ([#4704](https://github.com/ArcReel/ArcReel/issues/4704)) ([1affebc](https://github.com/ArcReel/ArcReel/commit/1affebcbc07561a53cf8aed3948aa8c5fc25d488))
+* **script:** linearize source anchor matching, reuse reference catalog, and short-circuit PDF char scan ([#4709](https://github.com/ArcReel/ArcReel/issues/4709)) ([94a59a0](https://github.com/ArcReel/ArcReel/commit/94a59a0725d9d415263ad1120139a5148346391d))
+* **startup:** eliminate O(P*E) boot backup globbing and defer startup maintenance ([#4698](https://github.com/ArcReel/ArcReel/issues/4698)) ([7203ef3](https://github.com/ArcReel/ArcReel/commit/7203ef3bf783392e449af66d5fa976064822049e))
+* **storage:** cache boto3 S3 SDK client by ObjectStorageConfig ([#4707](https://github.com/ArcReel/ArcReel/issues/4707)) ([dae4951](https://github.com/ArcReel/ArcReel/commit/dae495158f2031b4f28de7818cd1c1dbbcdb0530))
+* **tasks:** index per-request episode ledger and script lookups ([#4679](https://github.com/ArcReel/ArcReel/issues/4679)) ([cee2cac](https://github.com/ArcReel/ArcReel/commit/cee2cace5f7b9034ed88e0679a1f6a6122ac45c7))
+* **tests:** eliminate fixed sleep and timeout waits in backend tests ([#4688](https://github.com/ArcReel/ArcReel/issues/4688)) ([a1954bf](https://github.com/ArcReel/ArcReel/commit/a1954bf41f717fba2a50599ae22ba74f91b6b62e))
+* **tests:** run SQLite Alembic unification tests in-process with cached snapshots ([#4687](https://github.com/ArcReel/ArcReel/issues/4687)) ([187bc45](https://github.com/ArcReel/ArcReel/commit/187bc459e3dade043e0e60a7437e9125216e9533))
+* **uploads:** bound upload reads to size limit plus one byte before rejecting ([#4681](https://github.com/ArcReel/ArcReel/issues/4681)) ([83459f1](https://github.com/ArcReel/ArcReel/commit/83459f1c60d4ba8af6e8e3529cda1febf509e6f0))
+* **video:** stream OpenAI-compatible video downloads to disk ([#4676](https://github.com/ArcReel/ArcReel/issues/4676)) ([d02c25e](https://github.com/ArcReel/ArcReel/commit/d02c25ef40ca26432a38535768c8078e44bc5c61))
+
 ## [1.0.0](https://github.com/ArcReel/ArcReel/compare/v0.40.0...v1.0.0) (2026-12-23)
 
 
